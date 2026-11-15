@@ -34,6 +34,7 @@ export async function startServer(): Promise<void> {
       ]).optional().describe("Filter by task status"),
       project: z.string().optional().describe("Filter by project name or ID"),
       projectId: z.string().optional().describe("Filter by project ID"),
+      label: z.string().optional().describe("Filter tasks by label name"),
       limit: z.number().optional().describe("Limit number of tasks returned"),
     },
     async (args) => {
@@ -94,6 +95,7 @@ export async function startServer(): Promise<void> {
       project: z.string().optional().describe("Project name or UUID"),
       projectId: z.string().optional().describe("Project UUID"),
       category: z.string().optional().describe("Category name or ID"),
+      labels: z.array(z.string()).optional().describe("Labels/tags to attach to the task"),
       status: z.enum(["ai_todo", "human_todo"]).optional().describe("Initial task status"),
       dods: z.array(
         z.object({
@@ -111,6 +113,7 @@ export async function startServer(): Promise<void> {
           project: args.project || args.projectId,
           projectId: args.projectId,
           category: args.category,
+          labels: args.labels,
           status: args.status || "ai_todo",
           dods: args.dods,
         });
@@ -216,6 +219,7 @@ export async function startServer(): Promise<void> {
         "human_done",
       ]).optional(),
       priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
+      labels: z.array(z.string()).optional().describe("Labels/tags to attach to the task"),
       result: z.string().optional(),
       humanConfirmations: z.array(z.any()).optional(),
       dods: z.array(
@@ -288,6 +292,99 @@ export async function startServer(): Promise<void> {
         return {
           isError: true,
           content: [{ type: "text", text: `Failed to list projects: ${err.message}` }],
+        };
+      }
+    }
+  );
+
+  // ── role_models_get ─────────────────────────────────────────────────────
+  server.tool(
+    "role_models_get",
+    "Get resolved AI agent and model assignments for the 9 specialized subagent roles within the specified project's allowed AI agents.",
+    {
+      project: z
+        .string()
+        .optional()
+        .describe("Optional project name or UUID"),
+    },
+    async (args) => {
+      try {
+        const mappings = await client.getRoleMappings(args.project);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(mappings, null, 2),
+            },
+          ],
+        };
+      } catch (err: any) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to get role mappings: ${err.message}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  // ── subagent_run ────────────────────────────────────────────────────────
+  server.tool(
+    "subagent_run",
+    "Delegate a bounded subtask (implementation, bugfix_debug, test_tdd, refactoring, planning_design, exploration, code_review, security_audit, research_docs) to the optimal AI agent and model strictly within the project's allowed AI agents.",
+    {
+      role: z
+        .string()
+        .describe(
+          "Subagent role key: implementation | bugfix_debug | test_tdd | refactoring | planning_design | exploration | code_review | security_audit | research_docs"
+        ),
+      prompt: z.string().min(1).describe("Actionable prompt for the subagent"),
+      project: z.string().optional().describe("Project name or UUID"),
+      projectId: z.string().optional().describe("Project UUID"),
+      taskId: z
+        .string()
+        .optional()
+        .describe("Optional Task UUID to inherit project scope and working directory"),
+      cwd: z.string().optional().describe("Optional working directory"),
+      agentOverride: z
+        .string()
+        .optional()
+        .describe("Optional explicit AI agent ID (must be permitted by project allowedAgents)"),
+      modelOverride: z
+        .string()
+        .optional()
+        .describe("Optional explicit AI model override"),
+      timeoutSec: z
+        .number()
+        .min(10)
+        .max(900)
+        .optional()
+        .describe("Execution timeout in seconds (10-900, default 300)"),
+    },
+    async (args) => {
+      try {
+        const res = await client.runSubagent(args);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      } catch (err: any) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to run subagent: ${err.message}`,
+            },
+          ],
         };
       }
     }

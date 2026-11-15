@@ -1,3 +1,4 @@
+import base64
 import importlib
 import os
 import shutil
@@ -8,8 +9,11 @@ import struct
 import re
 import json
 import select
+import tempfile
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 
 try:
     pty = importlib.import_module("pty")
@@ -74,7 +78,16 @@ def run_cli_command(cmd, target):
             break
         current = parent
 
-    cwd = found_root or os.path.expanduser("~")
+    temp_dir = None
+    if target == "claude":
+        # Execute in isolated temporary directory to prevent polluting repository or home with session logs
+        try:
+            temp_dir = tempfile.mkdtemp(prefix="claude_credit_probe_")
+            cwd = temp_dir
+        except Exception:
+            cwd = found_root or os.path.expanduser("~")
+    else:
+        cwd = found_root or os.path.expanduser("~")
 
     # Inject OAuth Token from Keychain for non-interactive execution of claude CLI
     env = os.environ.copy()
@@ -412,6 +425,22 @@ def run_cli_command(cmd, target):
             except Exception:
                 pass
 
+    # Clean up isolated temporary directory and purge generated session files from ~/.claude/projects/
+    if target == "claude" and temp_dir:
+        try:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        except Exception:
+            pass
+        try:
+            claude_proj_dir = os.path.expanduser("~/.claude/projects")
+            if os.path.exists(claude_proj_dir):
+                base_name = os.path.basename(temp_dir)
+                for entry in os.listdir(claude_proj_dir):
+                    if base_name in entry or "claude_credit_probe_" in entry:
+                        shutil.rmtree(os.path.join(claude_proj_dir, entry), ignore_errors=True)
+        except Exception:
+            pass
+
     return clean_ansi(output.decode("utf-8", errors="ignore"))
 
 
@@ -710,12 +739,33 @@ def parse_claude(text: str):
             "resets_at": clean_reset_string(reset_str),
         }
 
+        # Narrow down to usage dialog area if available to avoid matching command palette help
+    target_text = text
+    total_cost_pos = lower_text.rfind("total cost:")
+    if total_cost_pos != -1:
+        target_text = text[total_cost_pos:]
+    target_lower = target_text.lower()
+
+    sess_pos = -1
+    for kw in ["current session", "current ession", "session", "ession"]:
+        p = target_lower.find(kw)
+        if p != -1:
+            sess_pos = p
+            break
+
+    week_pos = -1
+    for kw in ["current week", "currentweek", "all models", "allmodels", "(all"]:
+        p = target_lower.find(kw)
+        if p != -1:
+            week_pos = p
+            break
+
     # --- Session Parse ---
-    sess_pos = lower_text.find("sess")
     if sess_pos != -1:
-        sub_text = text[sess_pos:]
+        end_sess = week_pos if (week_pos != -1 and week_pos > sess_pos) else len(target_text)
+        sub_text = target_text[sess_pos:end_sess]
         match = re.search(
-            r"([\d.]+)\s*%\s*(?:use|used|usd)[\s\S]*?(?:resets|reset|rests|rest|set|rset|se?t)\s*([^\r\n│]+)",
+            r"([\d.]+)\s*%\s*(?:use|used|usd)[\s\S]*?(?:re[s\s]*e[s\s]*t?s?|refreshes|resets?|reses|rests?|set|rset)\s*([^\r\n│]+)",
             sub_text,
             re.IGNORECASE,
         )
@@ -734,17 +784,10 @@ def parse_claude(text: str):
             }
 
     # --- Weekly (all models) Parse ---
-    all_models_pos = -1
-    for kw in ["all models", "allmodels", "(all"]:
-        pos = lower_text.find(kw)
-        if pos != -1:
-            all_models_pos = pos
-            break
-
-    if all_models_pos != -1:
-        sub_text = text[all_models_pos:]
+    if week_pos != -1:
+        sub_text = target_text[week_pos:]
         match = re.search(
-            r"([\d.]+)\s*%\s*(?:use|used|usd)[\s\S]*?(?:resets|reset|rests|rest|set|rset|se?t)\s*([^\r\n│]+)",
+            r"([\d.]+)\s*%\s*(?:use|used|usd)[\s\S]*?(?:re[s\s]*e[s\s]*t?s?|refreshes|resets?|reses|rests?|set|rset)\s*([^\r\n│]+)",
             sub_text,
             re.IGNORECASE,
         )
@@ -856,6 +899,22 @@ def resolve_binary(bin_name: str, alt_paths: list = None) -> str:
 def fetch_claude_credits():
     if not HAS_POSIX_PTY:
         return {"error": "PTY credit check requires a POSIX environment (macOS / Linux)"}
+
+    # 1. First check ~/.claude.json usage cache: if fetched recently (< 15 mins), reuse it directly without spawning CLI
+    claude_json_cache = read_claude_json_cache()
+    if claude_json_cache and (claude_json_cache.get("session") or claude_json_cache.get("weekly", {}).get("all_models")):
+        try:
+            claude_json_path = os.path.expanduser("~/.claude.json")
+            with open(claude_json_path, "r", encoding="utf-8") as f_cj:
+                cj_data = json.load(f_cj)
+            fetched_at_ms = cj_data.get("cachedUsageUtilization", {}).get("fetchedAtMs", 0)
+            now_ms = int(time.time() * 1000)
+            # Within 15 minutes: return cache immediately to prevent redundant CLI executions and session logs
+            if fetched_at_ms and (now_ms - fetched_at_ms) < 15 * 60 * 1000:
+                return claude_json_cache
+        except Exception:
+            pass
+
     claude_bin = resolve_binary(
         "claude",
         [
@@ -951,22 +1010,220 @@ def fetch_kiro_credits():
         return {"error": err_str}
 
 
+def _format_codex_window(win: dict) -> dict | None:
+    if not isinstance(win, dict):
+        return None
+    raw_used = win.get("used_percent")
+    if not isinstance(raw_used, (int, float)):
+        return None
+    used = round(max(0.0, min(100.0, float(raw_used))), 2)
+    rem = round(max(0.0, min(100.0, 100.0 - used)), 2)
+    entry = {
+        "used_percent": used,
+        "remaining_percent": rem,
+    }
+    reset_at = win.get("reset_at")
+    if isinstance(reset_at, (int, float)) and reset_at > 0:
+        entry["resets_at"] = datetime.fromtimestamp(float(reset_at), tz=timezone.utc).isoformat()
+    return entry
+
+
+def parse_codex_usage_payload(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        return {"error": "Codex 利用状況レスポンスの解析に失敗しました"}
+
+    out: dict = {}
+    plan_type = payload.get("plan_type")
+    if isinstance(plan_type, str) and plan_type.strip():
+        out["plan_type"] = plan_type.strip().lower()
+
+    rate_limit = payload.get("rate_limit")
+    if isinstance(rate_limit, dict):
+        for key in ("primary_window", "secondary_window"):
+            win = rate_limit.get(key)
+            formatted = _format_codex_window(win) if isinstance(win, dict) else None
+            if not formatted:
+                continue
+            window_sec = win.get("limit_window_seconds")
+            if isinstance(window_sec, (int, float)) and window_sec <= 21600:
+                out["five_hour_limit"] = formatted
+            else:
+                out["weekly_limit"] = formatted
+
+    cr_limit = payload.get("code_review_rate_limit")
+    if isinstance(cr_limit, dict):
+        cr_win = cr_limit.get("primary_window")
+        cr_formatted = _format_codex_window(cr_win) if isinstance(cr_win, dict) else None
+        if cr_formatted:
+            out["code_review_limit"] = cr_formatted
+
+    return out
+
+
+def _extract_jwt_client_id(id_token: str | None) -> str | None:
+    if not id_token or "." not in id_token:
+        return None
+    try:
+        parts = id_token.split(".")
+        if len(parts) < 2:
+            return None
+        b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(b64).decode("utf-8"))
+        aud = claims.get("aud")
+        if isinstance(aud, list) and aud:
+            return str(aud[0])
+        if isinstance(aud, str) and aud:
+            return aud
+    except Exception:
+        pass
+    return None
+
+
+def _try_refresh_codex_oauth(auth_path: str, auth_data: dict) -> str | None:
+    tokens = auth_data.get("tokens")
+    if not isinstance(tokens, dict):
+        return None
+    refresh_token = tokens.get("refresh_token")
+    client_id = _extract_jwt_client_id(tokens.get("id_token"))
+    if not refresh_token or not client_id:
+        return None
+    try:
+        body = json.dumps(
+            {
+                "client_id": client_id,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "scope": "openid profile email",
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            "https://auth.openai.com/oauth/token",
+            data=body,
+            headers={"Content-Type": "application/json", "User-Agent": "codex-cli"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            refreshed = json.loads(resp.read().decode("utf-8"))
+        new_access = refreshed.get("access_token")
+        if not new_access:
+            return None
+        tokens["access_token"] = new_access
+        if refreshed.get("refresh_token"):
+            tokens["refresh_token"] = refreshed["refresh_token"]
+        if refreshed.get("id_token"):
+            tokens["id_token"] = refreshed["id_token"]
+        auth_data["tokens"] = tokens
+        auth_data["last_refresh"] = datetime.now(timezone.utc).isoformat()
+        tmp_path = f"{auth_path}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as f_out:
+            json.dump(auth_data, f_out, indent=2)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, auth_path)
+        return new_access
+    except Exception:
+        return None
+
+
+def fetch_codex_credits():
+    disable_codex = os.environ.get("DISABLE_CODEX_MONITOR", "").strip().lower() in ("true", "1", "yes")
+    if disable_codex:
+        return {"error": "OpenAI Codex の監視は環境変数 DISABLE_CODEX_MONITOR により無効化されています"}
+
+    codex_home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    auth_path = os.path.join(codex_home, "auth.json")
+    codex_bin = resolve_binary(
+        "codex",
+        [
+            os.path.expanduser("~/.local/bin/codex"),
+            "/opt/homebrew/bin/codex",
+            "/usr/local/bin/codex",
+        ],
+    )
+
+    if not os.path.exists(auth_path):
+        if not codex_bin:
+            return {"error": "OpenAI Codex CLI がインストールされていません"}
+        return {
+            "error": "Codex CLI が未ログインです。'codex login' を実行してください。",
+            "session_expired": True,
+        }
+
+    try:
+        with open(auth_path, "r", encoding="utf-8") as f_auth:
+            auth_data = json.load(f_auth)
+    except Exception as e:
+        return {"error": f"Codex 認証情報の読み込みに失敗しました: {e}"}
+
+    tokens = auth_data.get("tokens") if isinstance(auth_data, dict) else None
+    access_token = tokens.get("access_token") if isinstance(tokens, dict) else None
+    account_id = tokens.get("account_id") if isinstance(tokens, dict) else None
+    api_key = auth_data.get("OPENAI_API_KEY") if isinstance(auth_data, dict) else None
+    auth_mode = (auth_data.get("auth_mode") or "").lower() if isinstance(auth_data, dict) else ""
+
+    if (auth_mode == "apikey" or (api_key and not access_token)):
+        return {"is_api_billing": True, "plan_type": "api"}
+
+    if not access_token:
+        return {
+            "error": "Codex CLI が未ログインです。'codex login' を実行してください。",
+            "session_expired": True,
+        }
+
+    def _request_usage(token: str) -> dict:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "codex-cli",
+            "Accept": "application/json",
+        }
+        if account_id:
+            headers["ChatGPT-Account-Id"] = str(account_id)
+        req = urllib.request.Request(
+            "https://chatgpt.com/backend-api/wham/usage",
+            headers=headers,
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        payload = _request_usage(access_token)
+        return parse_codex_usage_payload(payload)
+    except urllib.error.HTTPError as http_err:
+        if http_err.code in (401, 403):
+            refreshed_token = _try_refresh_codex_oauth(auth_path, auth_data)
+            if refreshed_token:
+                try:
+                    payload = _request_usage(refreshed_token)
+                    return parse_codex_usage_payload(payload)
+                except Exception:
+                    pass
+            return {
+                "error": "Codex CLI のログインセッションが期限切れです。'codex login' を実行してください。",
+                "session_expired": True,
+            }
+        return {"error": f"Codex 利用状況取得エラー (HTTP {http_err.code})"}
+    except Exception as e:
+        return {"error": f"Codex 利用状況の取得に失敗しました: {e}"}
+
+
 def get_credits() -> str:
     result = {
         "claude": {},
         "agy": {},
         "kiro": {},
+        "codex": {},
         "timestamp": datetime.now().isoformat(),
     }
 
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=4) as executor:
         future_claude = executor.submit(fetch_claude_credits)
         future_agy = executor.submit(fetch_agy_credits)
         future_kiro = executor.submit(fetch_kiro_credits)
+        future_codex = executor.submit(fetch_codex_credits)
 
         result["claude"] = future_claude.result()
         result["agy"] = future_agy.result()
         result["kiro"] = future_kiro.result()
+        result["codex"] = future_codex.result()
 
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -1037,6 +1294,18 @@ def check_credits_and_notify() -> str:
                 alerts.append(
                     f"Antigravity {limit_name.replace('_', ' ').title()}: {used}% used ({rem}% remaining)"
                 )
+
+    # Check OpenAI Codex limits
+    codex = data.get("codex", {})
+    if isinstance(codex, dict) and "error" not in codex:
+        for limit_name, limit in codex.items():
+            if isinstance(limit, dict) and isinstance(limit.get("remaining_percent"), (int, float)):
+                rem = float(limit["remaining_percent"])
+                if rem < 20.0:
+                    used = limit.get("used_percent", 0.0)
+                    alerts.append(
+                        f"Codex {limit_name.replace('_', ' ').title()}: {used}% used ({rem}% remaining)"
+                    )
 
     if alerts:
         alert_msg = " | ".join(alerts)

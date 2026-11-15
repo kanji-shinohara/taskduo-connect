@@ -10,9 +10,10 @@ import path from "node:path";
 import os from "node:os";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { TaskDuoClient, Task } from "@taskduo/sdk";
+import { TaskDuoClient, Task, RunnerStatusInfo } from "@taskduo/sdk";
 import { buildAgentCommand, findExecutable, getAgentSpawnEnv } from "./commandBuilder.js";
 import { AgentStreamFormatter, SupportedAgent } from "./streamFormatter.js";
+import { discoverSkillRunners, probeSkillRunner } from "./skillRunnerRegistry.js";
 
 const execAsync = promisify(exec);
 const __filename = fileURLToPath((import.meta as any).url);
@@ -34,11 +35,12 @@ export class WorkerRunner {
   private isCheckingCredits = false;
   private healthInterval?: any;
   private creditInterval?: any;
-  private cachedHealth: Record<string, { status: "ok" | "error"; message?: string }> = {
+  private cachedHealth: Record<string, { status: "ok" | "unavailable" | "error"; message?: string }> = {
     agy: { status: "ok" },
     claude: { status: "ok" },
     kiro: { status: "ok" },
   };
+  private cachedRunners: Record<string, RunnerStatusInfo> = {};
   private cachedQuota?: Record<string, unknown>;
 
   constructor(options: WorkerOptions = {}) {
@@ -75,17 +77,23 @@ export class WorkerRunner {
     try {
       const env = getAgentSpawnEnv();
       const isWin = process.platform === "win32";
-      const probeBinary = (candidates: string[]): Promise<{ status: "ok" | "error"; message?: string }> => {
+      const probeBinary = (
+        candidates: string[],
+      ): Promise<{ status: "ok" | "unavailable" | "error"; message?: string }> => {
         return new Promise((resolve) => {
           let resolvedBin: string | null = null;
           for (const name of candidates) {
             resolvedBin = findExecutable(name, env);
             if (resolvedBin) break;
           }
-          const cmd = resolvedBin || candidates[0];
+          if (!resolvedBin) {
+            resolve({ status: "unavailable", message: `${candidates[0]} CLI not found` });
+            return;
+          }
+          const cmd = resolvedBin;
           let settled = false;
           let stderr = "";
-          const finish = (status: "ok" | "error", message?: string) => {
+          const finish = (status: "ok" | "unavailable" | "error", message?: string) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
@@ -124,13 +132,58 @@ export class WorkerRunner {
         });
       };
 
-      const [agy, claude, kiro] = await Promise.all([
+      const discoveredSkills = discoverSkillRunners();
+      const [agy, claude, kiro, skillStatuses] = await Promise.all([
         probeBinary(["agy"]),
         probeBinary(["claude"]),
         probeBinary(["kiro-cli", "kiro"]),
+        Promise.all(discoveredSkills.map((runner) => probeSkillRunner(runner, env, 8000))),
       ]);
 
-      this.cachedHealth = { agy, claude, kiro };
+      const nextHealth: Record<string, { status: "ok" | "unavailable" | "error"; message?: string }> = {
+        agy,
+        claude,
+        kiro,
+      };
+
+      const nextRunners: Record<string, RunnerStatusInfo> = {
+        agy: {
+          id: "agy",
+          displayName: "Antigravity",
+          vendor: "Google",
+          isBuiltIn: true,
+          status: agy.status,
+          ...(agy.message ? { message: agy.message } : {}),
+        },
+        claude: {
+          id: "claude",
+          displayName: "Claude Code",
+          vendor: "Anthropic",
+          isBuiltIn: true,
+          status: claude.status,
+          ...(claude.message ? { message: claude.message } : {}),
+        },
+        kiro: {
+          id: "kiro",
+          displayName: "Kiro CLI",
+          vendor: "AWS",
+          isBuiltIn: true,
+          status: kiro.status,
+          ...(kiro.message ? { message: kiro.message } : {}),
+        },
+      };
+
+      for (const info of skillStatuses) {
+        nextRunners[info.id] = info;
+        const normalizedHealthStatus: "ok" | "unavailable" | "error" =
+          info.status === "offline" ? "unavailable" : info.status;
+        nextHealth[info.id] = info.message
+          ? { status: normalizedHealthStatus, message: info.message }
+          : { status: normalizedHealthStatus };
+      }
+
+      this.cachedHealth = nextHealth;
+      this.cachedRunners = nextRunners;
     } catch (err: any) {
       console.warn(`[Worker] Health check warning: ${err.message}`);
     } finally {
@@ -183,6 +236,7 @@ export class WorkerRunner {
             name: this.workerName,
             status: "idle",
             healthStatus: this.cachedHealth,
+            runners: this.cachedRunners,
             quota: this.cachedQuota,
           });
 
@@ -245,11 +299,21 @@ export class WorkerRunner {
 
       console.log(`🤖 Invoking agent: ${agentType} (${cmdConfig.cmd}) in ${targetCwd}`);
 
+      const useStdin = cmdConfig.stdinInput !== undefined;
       const proc = spawn(cmdConfig.cmd, cmdConfig.args, {
         cwd: targetCwd,
         shell: cmdConfig.useShell,
         env: cmdConfig.env,
+        stdio: useStdin ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
       });
+
+      if (useStdin && proc.stdin) {
+        proc.stdin.on("error", () => {
+          // Ignore EPIPE if child process exits early
+        });
+        proc.stdin.write(cmdConfig.stdinInput!);
+        proc.stdin.end();
+      }
 
       const formatter = new AgentStreamFormatter(agentType);
       let outputLogs = "";

@@ -8,7 +8,11 @@ import {
   ClientConfig,
   CreateTaskInput,
   Project,
+  RoleMappingsResponse,
+  RunSubagentInput,
+  RunSubagentResponse,
   Task,
+  TaskListParams,
   UpdateTaskInput,
   WorkerPollPayload,
   WorkerPollResponse,
@@ -53,10 +57,15 @@ export class TaskDuoClient {
     return headers;
   }
 
-  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  private async request<T>(
+    path: string,
+    options: RequestInit = {},
+    timeoutOverrideMs?: number
+  ): Promise<T> {
     const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const effectiveTimeout = timeoutOverrideMs ?? this.timeoutMs;
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     try {
       const response = await fetch(url, {
@@ -102,16 +111,12 @@ export class TaskDuoClient {
   }
 
   // ── Tasks ───────────────────────────────────────────────────────────────
-  async listTasks(params: {
-    status?: string;
-    project?: string;
-    projectId?: string;
-    limit?: number;
-  } = {}): Promise<Task[]> {
+  async listTasks(params: TaskListParams = {}): Promise<Task[]> {
     const query = new URLSearchParams();
     if (params.status) query.set("status", params.status);
     if (params.project) query.set("project", params.project);
     if (params.projectId) query.set("projectId", params.projectId);
+    if (params.label) query.set("label", params.label);
     if (params.limit) query.set("limit", String(params.limit));
 
     const qs = query.toString();
@@ -197,5 +202,26 @@ export class TaskDuoClient {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  }
+
+  // ── Role-Based Subagents ────────────────────────────────────────────────
+  async getRoleMappings(project?: string): Promise<RoleMappingsResponse> {
+    const qs = project ? `?project=${encodeURIComponent(project)}` : "";
+    return this.request<RoleMappingsResponse>(`/api/agents/roles${qs}`);
+  }
+
+  async runSubagent(input: RunSubagentInput): Promise<RunSubagentResponse> {
+    const extendedTimeoutMs = Math.max(
+      this.timeoutMs,
+      (input.timeoutSec || 300) * 1000 + 5000
+    );
+    return this.request<RunSubagentResponse>(
+      "/api/agents/subagent",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      extendedTimeoutMs
+    );
   }
 }

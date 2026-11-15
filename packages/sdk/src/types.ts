@@ -54,6 +54,7 @@ export interface Task {
   status: TaskStatus;
   priority: TaskPriority;
   category?: string;
+  labels?: string[];
   projectId?: string;
   project?: string;
   stepId?: string;
@@ -82,6 +83,7 @@ export interface CreateTaskInput {
   status?: TaskStatus;
   priority?: TaskPriority;
   category?: string;
+  labels?: string[];
   project?: string;
   projectId?: string;
   stepId?: string;
@@ -99,6 +101,7 @@ export interface UpdateTaskInput {
   status?: TaskStatus;
   priority?: TaskPriority;
   category?: string;
+  labels?: string[];
   project?: string;
   projectId?: string;
   stepId?: string;
@@ -109,6 +112,14 @@ export interface UpdateTaskInput {
   humanConfirmations?: HumanConfirmation[] | null;
   result?: string;
   dueDate?: string;
+}
+
+export interface TaskListParams {
+  status?: string;
+  project?: string;
+  projectId?: string;
+  label?: string;
+  limit?: number;
 }
 
 export interface Project {
@@ -140,16 +151,93 @@ export interface Step {
   updatedAt: string;
 }
 
+export interface RunnerModelInfo {
+  id: string;
+  displayName: string;
+  effort?: "low" | "medium" | "high";
+}
+
+export interface RunnerStatusInfo {
+  id: string;
+  displayName: string;
+  vendor?: string;
+  isBuiltIn?: boolean;
+  status: "ok" | "unavailable" | "error" | "offline";
+  version?: string;
+  message?: string;
+  defaultModel?: string;
+  models?: RunnerModelInfo[];
+}
+
 export interface WorkerPollPayload {
   name: string;
   status: "idle" | "busy";
-  healthStatus?: Record<string, { status: "ok" | "error"; message?: string }>;
+  healthStatus?: Record<string, { status: "ok" | "unavailable" | "error"; message?: string }>;
+  runners?: Record<string, RunnerStatusInfo>;
   quota?: Record<string, unknown>;
 }
 
 export interface WorkerPollResponse {
   tasks: Task[];
   command?: "stop" | "restart" | "noop";
+}
+
+export type SubagentRoleKey =
+  | "implementation"
+  | "bugfix_debug"
+  | "test_tdd"
+  | "refactoring"
+  | "planning_design"
+  | "exploration"
+  | "code_review"
+  | "security_audit"
+  | "research_docs";
+
+export interface ResolvedRoleMapping {
+  role: SubagentRoleKey;
+  label: string;
+  aiAgent: string;
+  agentDisplayName: string;
+  aiModel: string;
+  modelDisplayName: string;
+  score: number;
+  fallbackFromDisallowed?: string;
+}
+
+export interface RoleMappingsResponse {
+  status: "ok";
+  projectId: string | null;
+  projectName: string | null;
+  allowedAgents: string[];
+  mode: "auto" | "custom";
+  roles: Record<SubagentRoleKey, ResolvedRoleMapping>;
+}
+
+export interface RunSubagentInput {
+  role: string;
+  prompt: string;
+  project?: string;
+  projectId?: string;
+  taskId?: string;
+  cwd?: string;
+  agentOverride?: string;
+  modelOverride?: string;
+  timeoutSec?: number;
+}
+
+export interface RunSubagentResponse {
+  status: "ok";
+  role: SubagentRoleKey;
+  roleLabel: string;
+  project: string | null;
+  allowedAgents: string[];
+  resolvedAgent: string;
+  resolvedModel: string;
+  benchmarkScore: number;
+  fallbackFromDisallowed?: string;
+  exitCode: number | null;
+  durationMs: number;
+  output: string;
 }
 
 export interface ClientConfig {

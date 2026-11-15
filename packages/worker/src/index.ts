@@ -10,6 +10,7 @@ import { WorkerRunner } from "./runner.js";
 export * from "./runner.js";
 export * from "./commandBuilder.js";
 export * from "./streamFormatter.js";
+export * from "./skillRunnerRegistry.js";
 
 export async function startWorker(): Promise<void> {
   const runner = new WorkerRunner();

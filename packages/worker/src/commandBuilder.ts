@@ -8,6 +8,11 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { SupportedAgent } from "./streamFormatter.js";
+import {
+  discoverSkillRunners,
+  parseRunnerDirsEnv,
+  resolveRunnerRuntime,
+} from "./skillRunnerRegistry.js";
 
 export interface AgentExecutionOptions {
   prompt: string;
@@ -23,6 +28,8 @@ export interface AgentCommandConfig {
   args: string[];
   useShell: boolean;
   env: Record<string, string>;
+  stdinInput?: string;
+  streamFormat?: "stream-json" | "codex-jsonl" | "plain-text";
 }
 
 export function getAgentSpawnEnv(extraEnv?: Record<string, string | undefined>): Record<string, string> {
@@ -125,7 +132,7 @@ export function sanitizeModelName(
   const multiSpaceParts = model.split(/\s{2,}/);
   if (multiSpaceParts.length >= 2) {
     const firstPart = multiSpaceParts[0].trim();
-    if (/^[a-zA-Z0-9._-]+$/.test(firstPart)) {
+    if (/^[a-zA-Z0-9._/-]+$/.test(firstPart)) {
       model = firstPart;
     }
   }
@@ -134,8 +141,17 @@ export function sanitizeModelName(
   if (parenMatch && parenMatch[1].trim()) {
     const inside = parenMatch[1].trim();
     const isEffortOnly = /^(?:high|medium|low|xhigh|max)$/i.test(inside);
-    if (!isEffortOnly && /^[a-zA-Z0-9._-]+$/.test(inside) && (inside.includes("-") || inside.includes("."))) {
+    if (
+      !isEffortOnly &&
+      /^[a-zA-Z0-9._/-]+$/.test(inside) &&
+      (inside.includes("-") || inside.includes(".") || inside.includes("/"))
+    ) {
       model = inside;
+    } else if (isEffortOnly && agent !== "antigravity" && parenMatch.index !== undefined) {
+      const beforeParen = model.slice(0, parenMatch.index).trim();
+      if (/^[a-zA-Z0-9._/-]+$/.test(beforeParen)) {
+        model = beforeParen;
+      }
     }
   }
 
@@ -183,6 +199,49 @@ export function buildAgentCommand(
   const env = getAgentSpawnEnv(extraEnv);
   const isWin = process.platform === "win32";
   const resolvedModel = sanitizeModelName(agent, options.model);
+
+  const customDirs =
+    extraEnv?.TASKDUO_SKILL_RUNNERS_DIR !== undefined
+      ? parseRunnerDirsEnv(extraEnv.TASKDUO_SKILL_RUNNERS_DIR)
+      : undefined;
+  const discoveredRunners = discoverSkillRunners(customDirs);
+  const matchedRunner = discoveredRunners.find(
+    (r) => r.manifest.id.toLowerCase() === String(agent).toLowerCase(),
+  );
+
+  if (matchedRunner) {
+    const resolvedRuntime = resolveRunnerRuntime(matchedRunner, env);
+    if (resolvedRuntime.unavailableReason === undefined) {
+      const cwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
+      const args = [...resolvedRuntime.prefixArgs, "--workdir", cwd, "--auto"];
+
+      if (resolvedModel) {
+        args.push("--model", resolvedModel);
+      }
+      if (matchedRunner.manifest.capabilities?.supportsEffort && options.effort) {
+        args.push("--effort", options.effort);
+      }
+
+      const supportsStdin = matchedRunner.manifest.capabilities?.supportsStdin !== false;
+      let stdinInput: string | undefined;
+      if (supportsStdin) {
+        args.push("--stdin");
+        stdinInput = options.prompt;
+      } else {
+        args.push("-p", options.prompt);
+      }
+
+      const streamFormat = matchedRunner.manifest.capabilities?.streamFormat;
+      return {
+        cmd: resolvedRuntime.cmd,
+        args,
+        useShell: resolvedRuntime.useShell,
+        env,
+        ...(stdinInput !== undefined ? { stdinInput } : {}),
+        ...(streamFormat ? { streamFormat } : {}),
+      };
+    }
+  }
 
   switch (agent) {
     case "claude": {
