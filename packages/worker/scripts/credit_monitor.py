@@ -1,4 +1,5 @@
 import base64
+import getpass
 import importlib
 import os
 import shutil
@@ -152,27 +153,37 @@ def run_cli_command(cmd, target):
         # Ensure credentials in Keychain are synced to ~/.claude/.credentials.json if Keychain has valid/newer token
         if security_bin:
             try:
+                current_user = os.environ.get("USER") or getpass.getuser()
                 cred_res = subprocess.run(
-                    [security_bin, "find-generic-" + "password", "-s", "Claude Code-credentials", "-w"],
+                    [security_bin, "find-generic-" + "password", "-a", current_user, "-s", "Claude Code-credentials", "-w"],
                     capture_output=True,
                     text=True,
                     timeout=10,
                 )
+                if cred_res.returncode != 0 or not cred_res.stdout.strip():
+                    cred_res = subprocess.run(
+                        [security_bin, "find-generic-" + "password", "-s", "Claude Code-credentials", "-w"],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
                 if cred_res.returncode == 0 and cred_res.stdout.strip():
                     cred_json_str = cred_res.stdout.strip()
                     claude_dir = os.path.expanduser("~/.claude")
                     os.makedirs(claude_dir, exist_ok=True)
                     cred_file = os.path.join(claude_dir, ".credentials.json")
-                    should_write = True
+                    should_write = False
                     try:
                         kc_data = json.loads(cred_json_str)
                         kc_exp = kc_data.get("claudeAiOauth", {}).get("expiresAt", 0) or 0
-                        if os.path.exists(cred_file):
-                            with open(cred_file, "r", encoding="utf-8") as f_existing:
-                                ex_data = json.load(f_existing)
-                            ex_exp = ex_data.get("claudeAiOauth", {}).get("expiresAt", 0) or 0
-                            if ex_exp > kc_exp:
-                                should_write = False
+                        if kc_exp > 0:
+                            should_write = True
+                            if os.path.exists(cred_file):
+                                with open(cred_file, "r", encoding="utf-8") as f_existing:
+                                    ex_data = json.load(f_existing)
+                                ex_exp = ex_data.get("claudeAiOauth", {}).get("expiresAt", 0) or 0
+                                if ex_exp > kc_exp:
+                                    should_write = False
                     except Exception:
                         pass
                     if should_write:
@@ -598,12 +609,20 @@ def is_claude_oauth_expired() -> bool:
             pass
 
     try:
+        current_user = os.environ.get("USER") or getpass.getuser()
         r = subprocess.run(
-            ["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+            ["security", "find-generic-password", "-a", current_user, "-s", "Claude Code-credentials", "-w"],
             capture_output=True,
             text=True,
             timeout=3,
         )
+        if r.returncode != 0 or not r.stdout.strip():
+            r = subprocess.run(
+                ["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
         if r.returncode == 0 and r.stdout.strip():
             d = json.loads(r.stdout.strip())
             oauth = d.get("claudeAiOauth")
