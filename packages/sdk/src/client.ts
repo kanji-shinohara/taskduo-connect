@@ -54,6 +54,9 @@ export class TaskDuoClient {
   }
 
   private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path) || path.startsWith("//")) {
+      throw new Error(`[TaskDuoClient] Invalid relative API path: ${path}`);
+    }
     const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -70,13 +73,16 @@ export class TaskDuoClient {
 
       if (!response.ok) {
         let errMessage = `HTTP ${response.status} ${response.statusText}`;
-        try {
-          const body = (await response.json()) as any;
-          if (body?.message || body?.error) {
-            errMessage = body.message || body.error;
+        const rawBody = await response.text().catch(() => "");
+        if (rawBody) {
+          try {
+            const body = JSON.parse(rawBody) as { message?: string; error?: string };
+            if (body?.message || body?.error) {
+              errMessage = body.message || body.error || errMessage;
+            }
+          } catch {
+            errMessage = `${errMessage}: ${rawBody.trim().slice(0, 200)}`;
           }
-        } catch {
-          // ignore json parse error
         }
         throw new Error(`[TaskDuoClient] ${errMessage} (${url})`);
       }
@@ -94,8 +100,8 @@ export class TaskDuoClient {
   // ── Health ──────────────────────────────────────────────────────────────
   async checkHealth(): Promise<{ ok: boolean; status?: string }> {
     try {
-      await this.request<{ status: string }>("/health");
-      return { ok: true };
+      const res = await this.request<{ status?: string }>("/health");
+      return { ok: true, status: res?.status };
     } catch {
       return { ok: false };
     }
