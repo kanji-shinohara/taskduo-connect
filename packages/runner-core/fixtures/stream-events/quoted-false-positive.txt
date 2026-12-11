@@ -1,0 +1,7 @@
+Fixed HTTP 429 handling and resolved an EADDRINUSE bug.
+│ [AGY_ERROR] unknown model
+| [EXECUTION_ERROR] permission denied
+> [Process Error] quota exhausted
+Context:
+[AGY_ERROR] invalid model selection
+--- Context End ---

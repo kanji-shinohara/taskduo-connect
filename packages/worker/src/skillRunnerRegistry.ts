@@ -4,11 +4,12 @@
  * Licensed under the Apache License, Version 2.0
  */
 
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { BoundedText, ensureAutonomousEnv } from "@taskduo/runner-core";
 import type { RunnerModelInfo, RunnerStatusInfo } from "@taskduo/sdk";
+import { createExecutionStop, quoteCmdShimArgument, runChild } from "./childExecution.js";
 import { findExecutable, getAgentSpawnEnv } from "./commandBuilder.js";
 
 export interface SkillRunnerManifest {
@@ -319,71 +320,32 @@ interface ProbeExecResult {
   spawnError?: string;
 }
 
-function runRunnerProbeCommand(
+async function runRunnerProbeCommand(
   cmd: string,
   args: string[],
   options: { cwd: string; env: Record<string, string>; useShell: boolean },
   timeoutMs: number,
 ): Promise<ProbeExecResult> {
-  return new Promise((resolve) => {
-    let settled = false;
-    let stdout = "";
-    let stderr = "";
-
-    const finish = (result: ProbeExecResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
+  const stdout = new BoundedText(256 * 1024);
+  const stderr = new BoundedText(16 * 1024);
+  const { cwd, env, useShell } = options;
+  try {
+    const quote = useShell ? quoteCmdShimArgument : (argument: string) => argument;
+    const exit = await runChild(quote(cmd), args.map(quote), {
+      cwd, env, shell: useShell, timeoutMs,
+      onStdout: (text) => stdout.append(text),
+      onStderr: (text) => stderr.append(text),
+    }, createExecutionStop());
+    return {
+      code: exit.code, stdout: stdout.toString(), stderr: stderr.toString(),
+      timedOut: exit.stopReason === "hard_timeout", spawnError: exit.error?.message,
     };
-
-    let child;
-    try {
-      child = spawn(cmd, args, {
-        cwd: options.cwd,
-        env: options.env,
-        shell: options.useShell,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    } catch (err: any) {
-      finish({
-        code: null,
-        stdout: "",
-        stderr: "",
-        timedOut: false,
-        spawnError: err?.message || "Spawn failed",
-      });
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-      finish({ code: null, stdout, stderr, timedOut: true });
-    }, timeoutMs);
-
-    child.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    child.on("error", (err: any) => {
-      finish({
-        code: null,
-        stdout,
-        stderr,
-        timedOut: false,
-        spawnError: err?.message || "Execution failed",
-      });
-    });
-    child.on("close", (code) => {
-      finish({ code, stdout, stderr, timedOut: false });
-    });
-  });
+  } catch (error) {
+    return {
+      code: null, stdout: stdout.toString(), stderr: stderr.toString(),
+      timedOut: false, spawnError: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 function parseJsonFromStdout(stdout: string): any {
@@ -447,12 +409,23 @@ export async function probeSkillRunner(
   env?: Record<string, string>,
   timeoutMs = 8000,
 ): Promise<RunnerStatusInfo> {
-  const spawnEnv = env ?? getAgentSpawnEnv();
+  const spawnEnv = ensureAutonomousEnv(env ?? getAgentSpawnEnv());
+  if (process.platform === "win32") {
+    for (const key of Object.keys(spawnEnv)) {
+      if (key !== "TASKDUO_AUTONOMOUS" && key.toUpperCase() === "TASKDUO_AUTONOMOUS") delete spawnEnv[key];
+    }
+  }
+  const capability = runner.manifest.capabilities;
   const baseInfo: Omit<RunnerStatusInfo, "status"> = {
     id: runner.manifest.id,
     displayName: runner.manifest.displayName || runner.manifest.id,
     ...(runner.manifest.vendor ? { vendor: runner.manifest.vendor } : {}),
     isBuiltIn: false,
+    capabilities: {
+      supportsModelSelection: capability?.supportsModelSelection,
+      supportsEffort: capability?.supportsEffort,
+      supportsStdin: capability?.supportsStdin,
+    },
     ...(runner.manifest.defaultModel ? { defaultModel: runner.manifest.defaultModel } : {}),
   };
 

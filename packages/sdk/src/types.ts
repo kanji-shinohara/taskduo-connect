@@ -4,11 +4,48 @@
  * Licensed under the Apache License, Version 2.0
  */
 
+import type {
+  ExecutionAttemptLease,
+  WorkerCapabilities,
+  WorkerCapability,
+  WorkerProtocolVersion,
+} from "@taskduo/runner-core/contracts";
+
+export {
+  WORKER_PROTOCOL_VERSION_V1,
+  WORKER_PROTOCOL_VERSION_V2,
+  DEFAULT_V2_WORKER_CAPABILITIES,
+  normalizeWorkerCapabilities,
+  workerCapabilitiesToList,
+  hasWorkerCapability,
+} from "@taskduo/runner-core/contracts";
+export type {
+  WorkerProtocolVersion,
+  WorkerCapability,
+  WorkerCapabilities,
+  ExecutionAttemptLease,
+  AttemptHeartbeatRequest,
+  AttemptHeartbeatResponse,
+  AttemptFinishRequest,
+  AttemptFinishResponse,
+  AttemptStopReason,
+  ObservedFailureCategory,
+  ObservedFailureFacts,
+  RemotePostcheckSpec,
+  RemotePostcheckResult,
+  ArtifactManifestEntry,
+  StructuredStreamEvent,
+  QuotaFreshness,
+  QuotaObservationMeta,
+} from "@taskduo/runner-core/contracts";
+
 export type TaskStatus =
   | "ai_todo"
   | "ai_in_progress"
   | "ai_pending"
   | "ai_confirming"
+  | "ai_error"
+  | "ai_interrupted"
   | "ai_done"
   | "ai_unnecessary"
   | "human_todo"
@@ -56,7 +93,7 @@ export interface Task {
   category?: string;
   labels?: string[];
   projectId?: string;
-  project?: string;
+  project?: string | Partial<Pick<Project, "id" | "name" | "localPath">> | null;
   stepId?: string;
   step?: {
     id: string;
@@ -65,7 +102,7 @@ export interface Task {
   };
   aiAgent?: string;
   aiModel?: string;
-  worker?: string;
+  worker?: string | null;
   dods?: TaskDoD[];
   artifacts?: TaskArtifact[];
   humanConfirmations?: HumanConfirmation[] | null;
@@ -107,6 +144,7 @@ export interface UpdateTaskInput {
   stepId?: string;
   aiAgent?: string;
   aiModel?: string;
+  worker?: string | null;
   dods?: TaskDoD[];
   artifacts?: TaskArtifact[];
   humanConfirmations?: HumanConfirmation[] | null;
@@ -125,6 +163,7 @@ export interface TaskListParams {
 export interface Project {
   id: string;
   name: string;
+  localPath?: string | null;
   description?: string;
   color?: string;
   createdAt: string;
@@ -167,17 +206,73 @@ export interface RunnerStatusInfo {
   message?: string;
   defaultModel?: string;
   models?: RunnerModelInfo[];
+  capabilities?: {
+    supportsModelSelection?: boolean;
+    supportsEffort?: boolean;
+    supportsStdin?: boolean;
+  };
+}
+
+export interface WorkerCpuResource {
+  model: string;
+  cores: number;
+  usagePercent: number;
+  loadAvg?: number[];
+}
+
+export interface WorkerMemoryResource {
+  totalBytes: number;
+  freeBytes: number;
+  usedBytes: number;
+  usagePercent: number;
+}
+
+export interface WorkerDiskResource {
+  path: string;
+  totalBytes: number;
+  freeBytes: number;
+  usedBytes: number;
+  usagePercent: number;
+}
+
+export interface WorkerSystemResources {
+  cpu: WorkerCpuResource;
+  memory: WorkerMemoryResource;
+  disk?: WorkerDiskResource;
+  updatedAt?: string;
 }
 
 export interface WorkerPollPayload {
   name: string;
   status: "idle" | "busy";
-  healthStatus?: Record<string, { status: "ok" | "unavailable" | "error"; message?: string }>;
+  protocolVersion?: WorkerProtocolVersion;
+  capabilities?: WorkerCapabilities | WorkerCapability[];
+  claimRequestId?: string;
+  healthStatus?: Record<
+    string,
+    { status: "ok" | "unavailable" | "error"; message?: string }
+  >;
   runners?: Record<string, RunnerStatusInfo>;
   quota?: Record<string, unknown>;
+  systemResources?: WorkerSystemResources;
+}
+
+export type CliLoginAgent = "agy" | "claude" | "codex" | "kiro";
+
+export interface WorkerHeartbeatResponse {
+  worker?: unknown;
+  protocolVersion?: WorkerProtocolVersion;
+  refreshQuota?: boolean;
+  /** CLI one-click login requests the server asks this worker to start locally */
+  cliLogin?: CliLoginAgent[];
 }
 
 export interface WorkerPollResponse {
+  protocolVersion?: WorkerProtocolVersion;
+  attempts?: ExecutionAttemptLease[];
+  refreshQuota?: boolean;
+  /** CLI one-click login requests the server asks this worker to start locally */
+  cliLogin?: CliLoginAgent[];
   tasks: Task[];
   command?: "stop" | "restart" | "noop";
 }
@@ -244,5 +339,9 @@ export interface ClientConfig {
   baseUrl?: string;
   apiKey?: string;
   token?: string;
+  /** Execution attempt scope. Defaults to TASKDUO_ATTEMPT_ID when available. */
+  attemptId?: string;
+  /** Short-lived attempt token. Defaults to TASKDUO_ATTEMPT_TOKEN when available. */
+  attemptToken?: string;
   timeoutMs?: number;
 }

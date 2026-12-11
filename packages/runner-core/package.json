@@ -1,0 +1,38 @@
+{
+  "name": "@taskduo/runner-core",
+  "version": "0.1.0",
+  "description": "Zero-dependency execution contract, stream parser, observed failure facts, and process-tree lifecycle core for TaskDuo runners",
+  "license": "Apache-2.0",
+  "author": "TaskDuo Authors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kanji-shinohara/taskduo-connect.git",
+    "directory": "packages/runner-core"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts.d.ts",
+      "import": "./dist/contracts.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "import": "./dist/browser.js"
+    }
+  },
+  "files": ["dist", "fixtures", "README.md"],
+  "publishConfig": { "access": "public" },
+  "scripts": {
+    "build": "tsc",
+    "prepack": "npm run build",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

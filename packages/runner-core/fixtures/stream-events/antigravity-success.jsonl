@@ -1,0 +1,5 @@
+{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Implemented "}}
+{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"verify"}}
+{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"verify"}}
+{"event":"agent_response","textDelta":"the parser."}
+{"event":"result","result":{"status":"SUCCESS"}}

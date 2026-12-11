@@ -466,10 +466,12 @@ export function QuotaIndicator() {
       }
     }
     if (refreshesInStr) {
-      const hMatch = refreshesInStr.match(/(\d+)\s*h/);
-      const mMatch = refreshesInStr.match(/(\d+)\s*m/);
-      const sMatch = refreshesInStr.match(/(\d+)\s*s/);
-      let hours = hMatch ? parseInt(hMatch[1], 10) : 0;
+      const dMatch = refreshesInStr.match(/(\d+)\s*d/i);
+      const hMatch = refreshesInStr.match(/(\d+)\s*h/i);
+      const mMatch = refreshesInStr.match(/(\d+)\s*m/i);
+      const sMatch = refreshesInStr.match(/(\d+)\s*s/i);
+      let hours = (dMatch ? parseInt(dMatch[1], 10) * 24 : 0) +
+        (hMatch ? parseInt(hMatch[1], 10) : 0);
       let mins = mMatch ? parseInt(mMatch[1], 10) : 0;
       let secs = sMatch ? parseInt(sMatch[1], 10) : 0;
       if (hours === 0 && mins === 0 && secs === 0) {
@@ -512,10 +514,12 @@ export function QuotaIndicator() {
       return `${units.resetAt} ${resetsAtStr}`;
     }
     if (refreshesInStr) {
-      const hMatch = refreshesInStr.match(/(\d+)\s*h/);
-      const mMatch = refreshesInStr.match(/(\d+)\s*m/);
-      const sMatch = refreshesInStr.match(/(\d+)\s*s/);
-      let hours = hMatch ? parseInt(hMatch[1], 10) : 0;
+      const dMatch = refreshesInStr.match(/(\d+)\s*d/i);
+      const hMatch = refreshesInStr.match(/(\d+)\s*h/i);
+      const mMatch = refreshesInStr.match(/(\d+)\s*m/i);
+      const sMatch = refreshesInStr.match(/(\d+)\s*s/i);
+      let hours = (dMatch ? parseInt(dMatch[1], 10) * 24 : 0) +
+        (hMatch ? parseInt(hMatch[1], 10) : 0);
       let mins = mMatch ? parseInt(mMatch[1], 10) : 0;
       let secs = sMatch ? parseInt(sMatch[1], 10) : 0;
       if (hours === 0 && mins === 0 && secs === 0) {

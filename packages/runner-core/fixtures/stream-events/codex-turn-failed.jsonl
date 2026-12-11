@@ -1,0 +1,4 @@
+{"type":"thread.started"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"command_execution","command":"node --version","exit_code":0}}
+{"type":"turn.failed","error":{"message":"Service capacity unavailable."}}

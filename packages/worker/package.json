@@ -27,6 +27,7 @@
     "start": "node ./bin/taskduo-worker.js"
   },
   "dependencies": {
+    "@taskduo/runner-core": "^0.1.0",
     "@taskduo/sdk": "^1.0.1"
   },
   "author": "TaskDuo Authors",

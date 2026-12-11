@@ -10,9 +10,9 @@ This document details the tools provided by the `@taskduo/mcp-server` package an
 | :--- | :--- | :--- |
 | `task_list` | List tasks with filtering by status or project | None (optional: `status`, `projectId`, `limit`) |
 | `task_get` | Fetch detailed task content, DoD list, and execution history | `id` |
-| `task_create` | Create a new task in TaskDuo | `title`, `dods` (array of DoD items) |
+| `task_create` | Create a new task in TaskDuo | `title`, `content`, `dods` (array of DoD items) |
 | `task_start` | Declare start of implementation and record execution plan | `id`, `summary` |
-| `task_complete` | Mark task as `ai_done` and close DoD items | `id`, `summary` |
+| `task_complete` | Mark task as `ai_done` or `ai_confirming` and apply any explicit DoD update | `id`, `summary` |
 | `task_update` | Modify task title, status, or content | `id` |
 | `task_delete` | Permanently remove a task | `id` |
 | `project_list` | List all accessible projects | None |
@@ -62,6 +62,7 @@ In TaskDuo, high-quality autonomous engineering relies on structured Definition 
 ```json
 {
   "title": "Add password reset endpoint",
+  "content": "## Objective\nImplement POST /api/auth/reset-password with rate limiting and unit tests.",
   "dods": [
     { "text": "POST /api/auth/reset-password endpoint implemented", "completed": false },
     { "text": "Unit tests pass with 90%+ coverage", "completed": false },
@@ -70,4 +71,4 @@ In TaskDuo, high-quality autonomous engineering relies on structured Definition 
 }
 ```
 
-When calling `task_complete`, mark each DoD item as `completed: true`.
+`task_complete` updates DoD items only when you explicitly pass `dods`. Include the full list with the verified completion state for each item. Set `requiresHumanReview: true` to move the task to `ai_confirming` for review.

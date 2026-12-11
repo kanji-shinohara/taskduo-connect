@@ -7,9 +7,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { SupportedAgent } from "./streamFormatter.js";
+import {
+  buildBuiltInCommandSpec,
+  ensureAutonomousEnv,
+  sanitizeModelSpec,
+  UnsupportedRunnerError,
+} from "@taskduo/runner-core";
+import type { SupportedAgent } from "./streamFormatter.js";
 import {
   discoverSkillRunners,
+  type DiscoveredSkillRunner,
   parseRunnerDirsEnv,
   resolveRunnerRuntime,
 } from "./skillRunnerRegistry.js";
@@ -90,211 +97,124 @@ export function getAgentSpawnEnv(extraEnv?: Record<string, string | undefined>):
     }
   }
 
-  return env;
+  if (isWin) {
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === "TASKDUO_AUTONOMOUS") delete env[key];
+    }
+  }
+  return ensureAutonomousEnv(env);
 }
 
-export function findExecutable(name: string, env: Record<string, string>): string | null {
-  const isWin = process.platform === "win32";
+export function findExecutable(name: string, env: Record<string, string>, platform: string = process.platform): string | null {
+  const isWin = platform === "win32";
   const pathSep = isWin ? ";" : ":";
-  const dirs = (env.PATH || "").split(pathSep);
-  const exts = isWin ? [".exe", ".cmd", ".bat", ""] : [""];
+  const dirs = (env.PATH || "").split(pathSep)
+    .map((dir) => dir.replace(/^"|"$/g, ""))
+    .filter((dir) => path.isAbsolute(dir));
+  const exts = isWin && !/\.(exe|cmd|bat)$/i.test(name) ? [".exe", ".cmd", ".bat", ""] : [""];
 
-  for (const dir of dirs) {
-    for (const ext of exts) {
+  for (const ext of exts) {
+    for (const dir of dirs) {
       const fullPath = path.join(dir, `${name}${ext}`);
-      if (fs.existsSync(fullPath)) {
-        try {
-          fs.accessSync(fullPath, fs.constants.X_OK);
-          return fullPath;
-        } catch {
-          // not executable
-        }
+      try {
+        if (!fs.statSync(fullPath, { throwIfNoEntry: false })?.isFile()) continue;
+        fs.accessSync(fullPath, fs.constants.X_OK);
+        return fullPath;
+      } catch {
+        // Skip inaccessible executables.
       }
     }
   }
   return null;
 }
 
-export function sanitizeModelName(
-  agent: SupportedAgent,
-  rawModel?: string | null,
-): string | undefined {
-  if (!rawModel) return undefined;
-  let model = rawModel.trim();
-  if (!model) return undefined;
+const RUNTIME_ENV = /^(?:PATH|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TERM|COLORTERM|XDG_(?:CACHE|CONFIG|DATA|STATE)_HOME|TASKDUO_(?:BASE_URL|API_URL))$/i;
 
-  if (model.includes("\t")) {
-    const parts = model.split("\t");
-    const candidateId = parts[0].trim();
-    model = candidateId || parts[parts.length - 1].trim();
+export function getMinimalRuntimeEnv(env = process.env): Record<string, string> {
+  const minimal: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (RUNTIME_ENV.test(key) && value !== undefined) minimal[key] = value;
+  }
+  return ensureAutonomousEnv(minimal);
+}
+
+export function sanitizeModelName(agent: SupportedAgent, rawModel?: string | null): string | undefined {
+  return sanitizeModelSpec(agent, rawModel);
+}
+
+function buildSkillCommand(
+  runner: DiscoveredSkillRunner,
+  options: AgentExecutionOptions,
+  env: Record<string, string>,
+): AgentCommandConfig {
+  const runtime = resolveRunnerRuntime(runner, env);
+  if (runtime.unavailableReason !== undefined) {
+    throw new UnsupportedRunnerError(runner.manifest.id, runtime.unavailableReason);
   }
 
-  const multiSpaceParts = model.split(/\s{2,}/);
-  if (multiSpaceParts.length >= 2) {
-    const firstPart = multiSpaceParts[0].trim();
-    if (/^[a-zA-Z0-9._/-]+$/.test(firstPart)) {
-      model = firstPart;
-    }
-  }
+  const cwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
+  const args = [...runtime.prefixArgs, "--workdir", cwd, "--auto"];
+  const capabilities = runner.manifest.capabilities;
+  const model = sanitizeModelName(runner.manifest.id, options.model);
+  if (model && capabilities?.supportsModelSelection !== false) args.push("--model", model);
+  if (options.effort && capabilities?.supportsEffort) args.push("--effort", options.effort);
 
-  const parenMatch = model.match(/\(([^)]+)\)/);
-  if (parenMatch && parenMatch[1].trim()) {
-    const inside = parenMatch[1].trim();
-    const isEffortOnly = /^(?:high|medium|low|xhigh|max)$/i.test(inside);
-    if (
-      !isEffortOnly &&
-      /^[a-zA-Z0-9._/-]+$/.test(inside) &&
-      (inside.includes("-") || inside.includes(".") || inside.includes("/"))
-    ) {
-      model = inside;
-    } else if (isEffortOnly && agent !== "antigravity" && parenMatch.index !== undefined) {
-      const beforeParen = model.slice(0, parenMatch.index).trim();
-      if (/^[a-zA-Z0-9._/-]+$/.test(beforeParen)) {
-        model = beforeParen;
-      }
-    }
-  }
-
-  if (agent === "antigravity") {
-    const lower = model.toLowerCase();
-    if (/^(?:gemini|claude|gpt)-[a-z0-9._-]+$/.test(lower)) {
-      return lower;
-    }
-
-    const isHigh = lower.includes("high");
-    const isLow = lower.includes("low");
-    const suffix = isHigh ? "high" : isLow ? "low" : "medium";
-
-    if (
-      lower.includes("argon") ||
-      lower.includes("gemini-4") ||
-      lower.includes("gemini 4")
-    ) {
-      return `gemini-4-argon-${suffix}`;
-    }
-    if (lower.includes("opus")) {
-      return `claude-opus-5-5-${suffix}`;
-    }
-    if (lower.includes("sonnet") || lower.includes("claude")) {
-      return `claude-sonnet-5-5-${suffix}`;
-    }
-    if (
-      lower.includes("flash") ||
-      lower.includes("3.8") ||
-      lower.includes("3.6") ||
-      lower.includes("gemini")
-    ) {
-      return `gemini-3.8-flash-${suffix}`;
-    }
-  }
-
-  return model;
+  const supportsStdin = capabilities?.supportsStdin !== false;
+  args.push(...(supportsStdin ? ["--stdin"] : ["-p", options.prompt]));
+  const useShell = runtime.useShell ||
+    (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(runtime.cmd));
+  return {
+    cmd: runtime.cmd,
+    args,
+    useShell,
+    env,
+    ...(supportsStdin ? { stdinInput: options.prompt } : {}),
+    ...(capabilities?.streamFormat ? { streamFormat: capabilities.streamFormat } : {}),
+  };
 }
 
 export function buildAgentCommand(
   agent: SupportedAgent,
   options: AgentExecutionOptions,
-  extraEnv?: Record<string, string | undefined>
+  extraEnv?: Record<string, string | undefined>,
 ): AgentCommandConfig {
   const env = getAgentSpawnEnv(extraEnv);
-  const isWin = process.platform === "win32";
-  const resolvedModel = sanitizeModelName(agent, options.model);
-
-  const customDirs =
-    extraEnv?.TASKDUO_SKILL_RUNNERS_DIR !== undefined
-      ? parseRunnerDirsEnv(extraEnv.TASKDUO_SKILL_RUNNERS_DIR)
-      : undefined;
-  const discoveredRunners = discoverSkillRunners(customDirs);
-  const matchedRunner = discoveredRunners.find(
-    (r) => r.manifest.id.toLowerCase() === String(agent).toLowerCase(),
+  const leased = extraEnv?.TASKDUO_LEASE_MODE === "v2";
+  const childEnv = leased ? {
+    ...getMinimalRuntimeEnv(env),
+    TASKDUO_ATTEMPT_ID: extraEnv.TASKDUO_ATTEMPT_ID!,
+    ...(extraEnv.TASKDUO_ATTEMPT_TOKEN && { TASKDUO_ATTEMPT_TOKEN: extraEnv.TASKDUO_ATTEMPT_TOKEN }),
+    TASKDUO_TASK_ID: extraEnv.TASKDUO_TASK_ID!,
+    TASKDUO_LEASE_MODE: "v2",
+  } : env;
+  const customDirs = extraEnv?.TASKDUO_SKILL_RUNNERS_DIR !== undefined
+    ? parseRunnerDirsEnv(extraEnv.TASKDUO_SKILL_RUNNERS_DIR)
+    : undefined;
+  const matched = discoverSkillRunners(customDirs).find(
+    (runner) => runner.manifest.id.toLowerCase() === agent.trim().toLowerCase(),
   );
+  if (matched) return buildSkillCommand(matched, options, childEnv);
 
-  if (matchedRunner) {
-    const resolvedRuntime = resolveRunnerRuntime(matchedRunner, env);
-    if (resolvedRuntime.unavailableReason === undefined) {
-      const cwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
-      const args = [...resolvedRuntime.prefixArgs, "--workdir", cwd, "--auto"];
-
-      if (resolvedModel) {
-        args.push("--model", resolvedModel);
-      }
-      if (matchedRunner.manifest.capabilities?.supportsEffort && options.effort) {
-        args.push("--effort", options.effort);
-      }
-
-      const supportsStdin = matchedRunner.manifest.capabilities?.supportsStdin !== false;
-      let stdinInput: string | undefined;
-      if (supportsStdin) {
-        args.push("--stdin");
-        stdinInput = options.prompt;
-      } else {
-        args.push("-p", options.prompt);
-      }
-
-      const streamFormat = matchedRunner.manifest.capabilities?.streamFormat;
-      return {
-        cmd: resolvedRuntime.cmd,
-        args,
-        useShell: resolvedRuntime.useShell,
-        env,
-        ...(stdinInput !== undefined ? { stdinInput } : {}),
-        ...(streamFormat ? { streamFormat } : {}),
-      };
-    }
-  }
-
-  switch (agent) {
-    case "claude": {
-      const cmd = findExecutable("claude", env) || "claude";
-      const args = [
-        "-p",
-        options.prompt,
-        "--output-format",
-        "stream-json",
-        "--dangerously-skip-permissions",
-      ];
-      if (resolvedModel) {
-        args.push("--model", resolvedModel);
-      }
-      return { cmd, args, useShell: isWin, env };
-    }
-
-    case "kiro": {
-      const cmd = findExecutable("kiro-cli", env) || findExecutable("kiro", env) || "kiro-cli";
-      const args = ["-p", options.prompt, "--output-format", "stream-json"];
-      if (resolvedModel) {
-        args.push("--model", resolvedModel);
-      }
-      return { cmd, args, useShell: isWin, env };
-    }
-
-    case "antigravity":
-    default: {
-      const cmd = findExecutable("agy", env) || "agy";
-      const args: string[] = [];
-      if (options.cwd && fs.existsSync(options.cwd)) {
-        const resolvedCwd = path.resolve(options.cwd);
-        args.push("--log-file", path.join(resolvedCwd, "agy_cli.log"));
-        if (resolvedCwd !== path.resolve(os.homedir())) {
-          args.push("--add-dir", resolvedCwd);
-        }
-      }
-      if (resolvedModel) {
-        args.push("--model", resolvedModel);
-      }
-      const hasEffortInModel = Boolean(
-        resolvedModel && /-(?:high|medium|low|xhigh|max)$/i.test(resolvedModel),
-      );
-      if (options.effort && !hasEffortInModel) {
-        args.push("--effort", options.effort);
-      }
-      if (options.timeout) {
-        args.push("--print-timeout", options.timeout);
-      }
-      args.push("--dangerously-skip-permissions");
-      args.push("--output-format", "stream-json");
-      args.push("--print", options.prompt);
-      return { cmd, args, useShell: isWin, env };
-    }
-  }
+  const spec = buildBuiltInCommandSpec({
+    runnerId: agent,
+    prompt: options.prompt,
+    model: options.model,
+    effort: options.effort,
+    cwd: options.cwd && path.resolve(options.cwd),
+    logFile: options.cwd ? path.join(os.tmpdir(), "agy_cli.log") : undefined,
+    printTimeout: options.timeout,
+    platform: process.platform,
+    preferStdin: leased,
+  });
+  const found = spec.binaryCandidates.map((name) => findExecutable(name, env)).find(Boolean);
+  if (!found && leased) throw new UnsupportedRunnerError(spec.runnerId, "Executable not found on PATH");
+  const cmd = found ?? spec.binaryCandidates[0];
+  return {
+    cmd,
+    args: spec.args,
+    env: childEnv,
+    useShell: spec.useShell && /\.(?:cmd|bat)$/i.test(cmd),
+    stdinInput: spec.stdinInput,
+    streamFormat: spec.streamFormat,
+  };
 }

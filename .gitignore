@@ -35,3 +35,8 @@ id_rsa*
 # Tauri build artifacts
 src-tauri/target/
 src-tauri/gen/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class

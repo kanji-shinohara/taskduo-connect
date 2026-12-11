@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { EventEmitter } from "node:events";
+import { observeChildProcessExit, terminateProcessTree } from "@taskduo/runner-core";
 
 import {
   discoverSkillRunners,
@@ -392,4 +394,83 @@ test("AgentStreamFormatter formats Codex JSONL events and preserves plain text l
   assert.match(output, /\[\d{2}:\d{2}:\d{2}\] ❌ \[Error\] Upstream connection closed/);
   assert.match(output, /Plain text diagnostic line that must not be swallowed/);
   assert.doesNotMatch(output, /thread\.started/);
+});
+
+test("skill probe forces autonomous mode even with caller env", async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  writeMockRunner(root, {
+    schemaVersion: 1, id: "autonomous-probe", displayName: "Probe", runtime: "node", entry: "probe.mjs",
+  }, 'console.log(JSON.stringify({ status: process.env.TASKDUO_AUTONOMOUS === "1" ? "ok" : "error" }));');
+  const [runner] = discoverSkillRunners([root], { includeDefaultRoots: false });
+  const status = await probeSkillRunner(runner, { ...process.env, TASKDUO_AUTONOMOUS: "0" });
+  assert.equal(status.status, "ok");
+});
+
+test("timed-out skill probes stop descendants and drain their inherited pipes", { skip: process.platform === "win32" }, async (t) => {
+  const root = createTempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  writeMockRunner(root, {
+    schemaVersion: 1, id: "timeout-probe", displayName: "Probe", runtime: "node", entry: "probe.mjs",
+  }, `
+    import { spawn } from "node:child_process";
+    const child = spawn(process.execPath, ["-e", ${JSON.stringify(`
+      const fs = require("node:fs");
+      fs.writeFileSync("probe-ready", "");
+      process.on("SIGTERM", () => { fs.writeFileSync("probe-stopped", ""); process.exit(); });
+      const timer = setTimeout(() => process.exit(19), 2500);
+    `)}], { stdio: "inherit" });
+    process.on("SIGTERM", () => child.once("exit", () => process.exit()));
+  `);
+  const [runner] = discoverSkillRunners([root], { includeDefaultRoots: false });
+  const status = await probeSkillRunner(runner, undefined, 600);
+  assert.equal(status.status, "error");
+  assert.match(status.message, /timed out/i);
+  assert.equal(fs.existsSync(path.join(root, "probe-ready")), true);
+  assert.equal(fs.existsSync(path.join(root, "probe-stopped")), true);
+});
+
+test("the skill probe lifecycle force-stops a Windows tree before discarding inherited pipes", async () => {
+  const child = new EventEmitter();
+  child.pid = process.pid + 1;
+  const calls = [];
+  child.stdout = { destroy: () => calls.push("stdout") };
+  child.stderr = { destroy: () => calls.push("stderr") };
+
+  const result = new Promise((resolve) => {
+    observeChildProcessExit(child, {
+      graceMs: 0,
+      stopTree: (signal) => terminateProcessTree(child.pid, signal, {
+        platform: "win32",
+        spawnSyncFn: (command, args, options) => {
+          assert.match(command, /(?:^|\\)taskkill(?:\.exe)?$/i);
+          assert.equal(options.windowsHide, true);
+          calls.push(args);
+          return { status: 0 };
+        },
+        killFn() { assert.fail("taskkill successfully handled the tree"); },
+      }),
+      onExit: resolve,
+    });
+  });
+  child.emit("exit", 0, null);
+  assert.deepEqual(await result, { code: 0, signal: null, stopReason: "normal" });
+  const forcedTree = ["/PID", String(child.pid), "/T", "/F"];
+  assert.deepEqual(calls, [forcedTree, forcedTree, "stdout", "stderr"]);
+});
+
+test("Windows executable resolution favors a native binary ahead of PATH shims", async (t) => {
+  const { findExecutable } = await import("../dist/commandBuilder.js");
+  const first = createTempDir();
+  const second = createTempDir();
+  t.after(() => [first, second].forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
+  const shim = path.join(first, "agy.cmd");
+  const executable = path.join(second, "agy.exe");
+  fs.writeFileSync(shim, "", { mode: 0o755 });
+  fs.writeFileSync(executable, "", { mode: 0o755 });
+  const env = { PATH: `${first};${second}` };
+  assert.equal(findExecutable("agy", env, "win32"), executable);
+  assert.equal(findExecutable("agy.exe", env, "win32"), executable);
+  fs.rmSync(executable);
+  assert.equal(findExecutable("agy", env, "win32"), shim);
 });

@@ -32,7 +32,10 @@ taskduo-worker
 | `TASKDUO_API_URL` | TaskDuo server URL | `http://localhost:43000` |
 | `TASKDUO_API_KEY` | Worker API key (from Settings) | *(Required)* |
 | `TASKDUO_WORKER_NAME` | Custom name for this worker node | `Worker-<hostname>` |
+| `TASKDUO_WORKER_ALLOW_REMOTE_POSTCHECK` | Set to `1` to enable remote postchecks | Disabled |
 | `POLL_INTERVAL_MS` | Polling frequency in milliseconds | `5000` |
+
+Opted-in workers can hash regular files inside the task's working directory. File checks on macOS and Windows use Python 3 to open files safely. Embedded workers can also register check IDs in `WorkerOptions.postcheckRegistry`. Each registration sets a fixed executable and can validate request arguments.
 
 ---
 

@@ -7,8 +7,28 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { TaskDuoClient, TaskDoD } from "@taskduo/sdk";
+import { TaskDuoClient, type TaskDoD, type TaskStatus } from "@taskduo/sdk";
 import { z } from "zod";
+
+export const taskStatusSchema = z.enum([
+  "ai_todo",
+  "ai_in_progress",
+  "ai_pending",
+  "ai_confirming",
+  "ai_error",
+  "ai_interrupted",
+  "ai_done",
+  "ai_unnecessary",
+  "human_todo",
+  "human_pending",
+  "human_in_progress",
+  "human_confirming",
+  "human_done",
+  "human_unnecessary",
+  "cicd_running",
+  "cicd_failed",
+  "cicd_success",
+] as const satisfies readonly TaskStatus[]);
 
 export async function startServer(): Promise<void> {
   const client = new TaskDuoClient();
@@ -23,15 +43,7 @@ export async function startServer(): Promise<void> {
     "task_list",
     "List tasks from TaskDuo with optional filtering by status and project.",
     {
-      status: z.enum([
-        "ai_todo",
-        "ai_in_progress",
-        "ai_pending",
-        "ai_confirming",
-        "ai_done",
-        "human_todo",
-        "human_done",
-      ]).optional().describe("Filter by task status"),
+      status: taskStatusSchema.optional().describe("Filter by task status"),
       project: z.string().optional().describe("Filter by project name or ID"),
       projectId: z.string().optional().describe("Filter by project ID"),
       label: z.string().optional().describe("Filter tasks by label name"),
@@ -87,10 +99,10 @@ export async function startServer(): Promise<void> {
   // ── task_create ─────────────────────────────────────────────────────────
   server.tool(
     "task_create",
-    "Create a new task in TaskDuo. Definition of Done (DoD) is required.",
+    "Create a new task in TaskDuo. Detailed content (Markdown) and Definition of Done (DoD) are required.",
     {
       title: z.string().describe("Task title"),
-      content: z.string().optional().describe("Detailed markdown description"),
+      content: z.string().trim().min(1).describe("Detailed markdown description (Required)"),
       priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
       project: z.string().optional().describe("Project name or UUID"),
       projectId: z.string().optional().describe("Project UUID"),
@@ -165,7 +177,7 @@ export async function startServer(): Promise<void> {
   // ── task_complete ───────────────────────────────────────────────────────
   server.tool(
     "task_complete",
-    "Declare completion of a task. Sets status to 'ai_confirming' (when requiresHumanReview is true for deliverable completion review) or 'ai_done' and closes Definition of Done items.",
+    "Declare completion of a task. Sets status to 'ai_confirming' when requiresHumanReview is true or 'ai_done' otherwise. Updates DoD items only when 'dods' is provided.",
     {
       id: z.string().describe("Task UUID"),
       summary: z.string().describe("Brief summary of accomplishments and verification"),
@@ -176,7 +188,7 @@ export async function startServer(): Promise<void> {
           text: z.string(),
           completed: z.boolean(),
         })
-      ).optional().describe("Updated DoD list with completed items"),
+      ).optional().describe("Explicit replacement DoD list, including each item's completion state"),
     },
     async (args) => {
       try {
@@ -209,15 +221,7 @@ export async function startServer(): Promise<void> {
       id: z.string().describe("Task UUID"),
       title: z.string().optional(),
       content: z.string().optional(),
-      status: z.enum([
-        "ai_todo",
-        "ai_in_progress",
-        "ai_pending",
-        "ai_confirming",
-        "ai_done",
-        "human_todo",
-        "human_done",
-      ]).optional(),
+      status: taskStatusSchema.optional(),
       priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
       labels: z.array(z.string()).optional().describe("Labels/tags to attach to the task"),
       result: z.string().optional(),

@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"verify","id":"call-1"},{"type":"text","text":"All checks pass."}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","content":"OK"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"All checks pass."}

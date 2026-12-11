@@ -13,16 +13,16 @@
     "windows": [
       {
         "title": "TaskDuo Agent Settings",
-        "width": 560,
-        "height": 520,
-        "resizable": false,
+        "width": 580,
+        "height": 620,
+        "resizable": true,
         "fullscreen": false,
         "visible": false
       }
     ],
     "macOSPrivateApi": true,
     "security": {
-      "csp": "default-src 'self' tauri: customprotocol:; connect-src 'self' http://localhost:* http://127.0.0.1:* https://*.ts.net:*; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self' tauri: customprotocol:; connect-src 'self' http://*:* https://*:* ws://*:* wss://*:*; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
