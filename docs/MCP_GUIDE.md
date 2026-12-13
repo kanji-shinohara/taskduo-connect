@@ -72,3 +72,10 @@ In TaskDuo, high-quality autonomous engineering relies on structured Definition 
 ```
 
 `task_complete` updates DoD items only when you explicitly pass `dods`. Include the full list with the verified completion state for each item. Set `requiresHumanReview: true` to move the task to `ai_confirming` for review.
+
+`task_create` and `task_update` accept optional `timeoutMinutes`: an integer from
+1 to 240, or `null` to use the default (30 minutes). In V2 workers, a lease's
+`timeoutSec` takes precedence over the task setting. For leases of at least
+10 seconds, the CLI receives the whole-second timeout and the hard deadline
+allows up to five additional seconds for shutdown (within the timer limit).
+Shorter leases retain their exact hard deadline without a CLI timeout override.

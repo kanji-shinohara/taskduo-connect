@@ -25,6 +25,7 @@ import type { ExecutionStop } from "./childExecution.js";
 import { untilExecutionStops, watchLease } from "./leaseWatch.js";
 import { runRemotePostcheck, type PostcheckRegistry } from "./remotePostcheck.js";
 
+import { leasedInvocationTimeout } from "./taskTimeout.js";
 interface AttemptContext {
   client: Pick<TaskDuoClient, "getTask" | "listProjects" | "heartbeatAttempt" | "finishAttemptWithRetry">;
   workerName: string;
@@ -66,17 +67,14 @@ async function execute(
     if (!claimedTask || !workingDirectory || !await watch.confirmBeforeSpawn()) {
       return { invocation: stoppedInvocation(lease.aiAgent, execution.reason ?? "watchdog") };
     }
-    const timeoutMs = (lease.timeoutSec ?? 1800) * 1000;
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
-      throw new Error("Invalid leased attempt timeout");
-    }
+    const timeoutOptions = leasedInvocationTimeout(lease.timeoutSec, claimedTask.timeoutMinutes);
     cwd = workingDirectory;
     invocation = await runAgentInvocation(lease.aiAgent, {
       cwd,
       prompt: buildWorkerTaskPrompt(claimedTask, lease.aiAgent, true),
       model: lease.aiModel,
       effort: lease.effort,
-      timeoutMs,
+      ...timeoutOptions,
       env: {
         TASKDUO_TASK_ID: claimedTask.id,
         TASKDUO_ATTEMPT_ID: lease.attemptId,

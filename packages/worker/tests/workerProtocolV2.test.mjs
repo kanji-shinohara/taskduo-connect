@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -776,5 +776,56 @@ for (const attemptScopeToken of [undefined, null, "scope-worker-fixture"]) {
     await runner.executeLeasedAttempt(data.task, { ...lease, attemptScopeToken });
     assert.equal(calls.finishes.length, 1);
     assert.equal(calls.finishes[0].payload.exitCode, 0);
+  });
+}
+
+
+for (const [name, timeoutSec, timeoutMinutes, expected] of [
+  ["lease precedence", 12.9, 240, "12s"],
+  ["task minimum", undefined, 1, "60s"],
+  ["task maximum", undefined, 240, "14400s"],
+  ["default", undefined, null, "1800s"],
+  ["short lease", 5, 1, null],
+]) {
+  test(`V2 CLI print timeout: ${name}`, { skip: process.platform === "win32" }, async (t) => {
+    const data = fixture(t);
+    t.mock.method(os, "homedir", () => data.dir);
+    const bin = join(data.dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "agy"), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const index = args.indexOf("--print-timeout");
+console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: index < 0 ? "absent" : args[index + 1] }] } }));
+`, { mode: 0o755 });
+    const previous = process.env.PATH;
+    process.env.PATH = `${bin}:${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const { runner, calls } = setup();
+    await runner.executeLeasedAttempt({ ...data.task, timeoutMinutes }, { ...lease, aiAgent: "agy", timeoutSec });
+    assert.equal(calls.finishes[0].payload.exitCode, 0);
+    assert.equal(calls.finishes[0].payload.finalText, expected ?? "absent");
+  });
+}
+
+for (const [timeoutMinutes, expected] of [[1, "60s"], [240, "14400s"], [null, "1800s"], [undefined, "1800s"], [1.5, "1800s"]]) {
+  test(`legacy CLI print timeout for ${timeoutMinutes}`, { skip: process.platform === "win32" }, async (t) => {
+    const data = fixture(t);
+    t.mock.method(os, "homedir", () => data.dir);
+    const bin = join(data.dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "agy"), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const index = args.indexOf("--print-timeout");
+if (index < 0 || args[index + 1] !== ${JSON.stringify(expected)}) process.exit(42);
+console.log("timeout-ok");
+`, { mode: 0o755 });
+    const previous = process.env.PATH;
+    process.env.PATH = `${bin}:${previous}`;
+    t.after(() => { process.env.PATH = previous; });
+    const { runner, client } = setup();
+    let completed = false;
+    client.completeTask = async () => { completed = true; };
+    await runner.executeTask({ ...data.task, aiAgent: "agy", timeoutMinutes });
+    assert.equal(completed, true);
   });
 }

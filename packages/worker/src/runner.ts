@@ -4,6 +4,7 @@
  * Licensed under the Apache License, Version 2.0
  */
 
+import { leasedInvocationTimeout } from "./taskTimeout.js";
 import { spawn, exec } from "node:child_process";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -696,9 +697,10 @@ export class WorkerRunner {
   private async runLegacyTask(task: Task, execution: ExecutionStop): Promise<InvocationResult> {
     const agent = task.aiAgent?.toLowerCase() || "antigravity";
     const cwd = await resolveTaskDirectory(task, this.client);
+    const { timeoutMs, timeout } = leasedInvocationTimeout(undefined, task.timeoutMinutes);
     const run = (runnerId: string, model: string | undefined) => runAgentInvocation(runnerId, {
       cwd, prompt: buildWorkerTaskPrompt(task, runnerId), model,
-      timeoutMs: 30 * 60 * 1000, env: { TASKDUO_TASK_ID: task.id }, execution,
+      timeoutMs, timeout, env: { TASKDUO_TASK_ID: task.id }, execution,
       shouldStopOnOutput: runnerId === "opencode-thirdai" ? isThirdAiIpOrProxyUnavailable : undefined,
     });
     const primary = await run(agent, task.aiModel);
