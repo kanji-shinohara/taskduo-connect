@@ -103,6 +103,7 @@ export async function startServer(): Promise<void> {
     {
       title: z.string().describe("Task title"),
       content: z.string().trim().min(1).describe("Detailed markdown description (Required)"),
+      timeoutMinutes: z.number().int().min(1).max(240).nullable().optional(),
       priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
       project: z.string().optional().describe("Project name or UUID"),
       projectId: z.string().optional().describe("Project UUID"),
@@ -121,6 +122,7 @@ export async function startServer(): Promise<void> {
         const task = await client.createTask({
           title: args.title,
           content: args.content,
+          timeoutMinutes: args.timeoutMinutes,
           priority: args.priority,
           project: args.project || args.projectId,
           projectId: args.projectId,
@@ -221,6 +223,7 @@ export async function startServer(): Promise<void> {
       id: z.string().describe("Task UUID"),
       title: z.string().optional(),
       content: z.string().optional(),
+      timeoutMinutes: z.number().int().min(1).max(240).nullable().optional(),
       status: taskStatusSchema.optional(),
       priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
       labels: z.array(z.string()).optional().describe("Labels/tags to attach to the task"),

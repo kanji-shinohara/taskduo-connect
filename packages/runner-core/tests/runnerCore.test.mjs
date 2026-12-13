@@ -364,3 +364,12 @@ test("autonomous env returns a copy", () => {
   assert.deepEqual(ensureAutonomousEnv(env), { PATH: "bin", TASKDUO_AUTONOMOUS: "1" });
   assert.equal(env.TASKDUO_AUTONOMOUS, "0");
 });
+
+
+for (const printTimeout of ["60s", "14400s", "1800s", "12s"]) {
+  test(`agy preserves worker timeout ${printTimeout} in CLI arguments`, () => {
+    const { args } = buildBuiltInCommandSpec({ runnerId: "agy", prompt: "Timeout", printTimeout });
+    assert.equal(args[args.indexOf("--print-timeout") + 1], printTimeout);
+    assert.equal(args.filter((arg) => arg === "--print-timeout").length, 1);
+  });
+}

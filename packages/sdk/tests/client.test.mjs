@@ -547,3 +547,18 @@ test("attempt token headers use explicit options or the runner environment", asy
   });
   assert.deepEqual(headers, [null, "scope-env-fixture", "scope-option-fixture", null, null]);
 });
+
+
+test("task timeout minutes survive create, update, and response round trips", async () => {
+  await withMockFetch(async (_url, init) => {
+    const payload = JSON.parse(init.body);
+    assert.ok(Object.hasOwn(payload, "timeoutMinutes"));
+    return jsonResponse({ id: "timeout-task", ...payload });
+  }, async () => {
+    const client = new TaskDuoClient({ baseUrl: "https://api.example.test" });
+    for (const timeoutMinutes of [1, 240, null]) {
+      assert.equal((await client.createTask({ title: "Timeout", timeoutMinutes })).timeoutMinutes, timeoutMinutes);
+      assert.equal((await client.updateTask("timeout-task", { timeoutMinutes })).timeoutMinutes, timeoutMinutes);
+    }
+  });
+});

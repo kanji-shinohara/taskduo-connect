@@ -84,6 +84,8 @@ export interface HumanConfirmation {
 }
 
 export interface Task {
+  /** Execution timeout in minutes (integer 1–240); null uses the default. */
+  timeoutMinutes?: number | null;
   id: string;
   title: string;
   description?: string;
@@ -114,6 +116,8 @@ export interface Task {
 }
 
 export interface CreateTaskInput {
+  /** Execution timeout in minutes (integer 1–240); null uses the default. */
+  timeoutMinutes?: number | null;
   title: string;
   description?: string;
   content?: string;
@@ -132,6 +136,8 @@ export interface CreateTaskInput {
 }
 
 export interface UpdateTaskInput {
+  /** Execution timeout in minutes (integer 1–240); null uses the default. */
+  timeoutMinutes?: number | null;
   title?: string;
   description?: string;
   content?: string;
