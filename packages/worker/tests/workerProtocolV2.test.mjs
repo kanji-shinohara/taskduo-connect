@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { TaskDuoClient, TaskDuoHttpError } from "@taskduo/sdk";
-import { buildAgentCommand, buildWorkerTaskPrompt, getAgentSpawnEnv, WorkerRunner } from "../dist/index.js";
+import { buildAgentCommand, buildWorkerTaskPrompt, getAgentSpawnEnv, getMinimalRuntimeEnv, WorkerRunner } from "../dist/index.js";
 
 const task = { id: "task-1", title: "Leased test", dods: [{ text: "Verify", completed: false }] };
 const lease = {
@@ -778,3 +778,25 @@ for (const attemptScopeToken of [undefined, null, "scope-worker-fixture"]) {
     assert.equal(calls.finishes[0].payload.exitCode, 0);
   });
 }
+
+test("getMinimalRuntimeEnv preserves or populates USER and LOGNAME for Keychain-backed CLIs while stripping secrets", () => {
+  const preserved = getMinimalRuntimeEnv({
+    PATH: "/usr/bin",
+    HOME: "/Users/example",
+    USER: "example",
+    LOGNAME: "example",
+    TASKDUO_API_KEY: "secret-key",
+    ANTHROPIC_API_KEY: "secret-anthropic",
+  });
+  assert.equal(preserved.USER, "example");
+  assert.equal(preserved.LOGNAME, "example");
+  assert.equal("TASKDUO_API_KEY" in preserved, false);
+  assert.equal("ANTHROPIC_API_KEY" in preserved, false);
+
+  const fallback = getMinimalRuntimeEnv({
+    PATH: "/usr/bin",
+    HOME: "/Users/example",
+  });
+  assert.ok(fallback.USER && fallback.USER.length > 0);
+  assert.ok(fallback.LOGNAME && fallback.LOGNAME.length > 0);
+});
