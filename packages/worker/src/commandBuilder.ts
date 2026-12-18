@@ -128,12 +128,25 @@ export function findExecutable(name: string, env: Record<string, string>, platfo
   return null;
 }
 
-const RUNTIME_ENV = /^(?:PATH|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TERM|COLORTERM|XDG_(?:CACHE|CONFIG|DATA|STATE)_HOME|TASKDUO_(?:BASE_URL|API_URL))$/i;
+const RUNTIME_ENV = /^(?:PATH|HOME|USER|LOGNAME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_[A-Z_]+|TERM|COLORTERM|XDG_(?:CACHE|CONFIG|DATA|STATE)_HOME|TASKDUO_(?:BASE_URL|API_URL))$/i;
 
 export function getMinimalRuntimeEnv(env = process.env): Record<string, string> {
   const minimal: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (RUNTIME_ENV.test(key) && value !== undefined) minimal[key] = value;
+  }
+  // macOS LaunchAgent / stripped environments may omit USER/LOGNAME, which breaks
+  // Keychain account lookup (e.g. Claude Code OAuth credentials under `-a $USER`).
+  if (!minimal.USER || !minimal.LOGNAME) {
+    try {
+      const username = os.userInfo().username;
+      if (username) {
+        if (!minimal.USER) minimal.USER = username;
+        if (!minimal.LOGNAME) minimal.LOGNAME = username;
+      }
+    } catch {
+      // Ignore environments without passwd entries
+    }
   }
   return ensureAutonomousEnv(minimal);
 }
