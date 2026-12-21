@@ -54,10 +54,11 @@ graph TB
 
 | Package | Version | Description |
 | :--- | :--- | :--- |
-| [**`@taskduo/sdk`**](packages/sdk) | `1.0.0` | Official TypeScript client library for TaskDuo API |
-| [**`@taskduo/mcp-server`**](packages/mcp-server) | `1.0.0` | Official Model Context Protocol (MCP) server for LLMs |
-| [**`@taskduo/worker`**](packages/worker) | `1.0.0` | Background daemon polling and executing tasks locally |
-| [**`taskduo-agent`**](packages/desktop-agent) | `1.0.0` | Tauri 2.0 system tray desktop manager |
+| [**`@taskduo/runner-core`**](packages/runner-core) | `0.1.0` | Zero-dependency execution contract, stream parser, and process lifecycle helpers |
+| [**`@taskduo/sdk`**](packages/sdk) | `1.0.1` | Official TypeScript client library for TaskDuo API |
+| [**`@taskduo/mcp-server`**](packages/mcp-server) | `1.0.1` | Official Model Context Protocol (MCP) server for LLMs |
+| [**`@taskduo/worker`**](packages/worker) | `1.0.1` | Background daemon polling and executing tasks locally |
+| [**`taskduo-agent`**](packages/desktop-agent) | `1.0.1` | Tauri 2.0 system tray desktop manager |
 
 ---
 
