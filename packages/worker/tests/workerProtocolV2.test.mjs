@@ -98,7 +98,7 @@ test("v2 poll advertises capabilities and a fresh claim ID; attempt finishes wit
   }
   assert.equal(calls.polls[0].protocolVersion, 2);
   assert.deepEqual(calls.polls[0].capabilities, {
-    attemptLease: true, structuredFinish: true, processTreeKill: true, remotePostcheck: false,
+    attemptLease: true, structuredFinish: true, processTreeKill: true, remotePostcheck: false, concurrentAttempts: false,
   });
   assert.match(calls.polls[0].claimRequestId, /^[\da-f-]{36}$/);
   assert.notEqual(calls.polls[0].claimRequestId, calls.polls[1].claimRequestId);
