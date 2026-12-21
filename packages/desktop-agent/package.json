@@ -1,7 +1,14 @@
 {
   "name": "@taskduo/desktop-agent",
   "version": "1.0.1",
+  "description": "Cross-platform Tauri 2.0 system tray companion app for TaskDuo Connect",
+  "author": "TaskDuo contributors",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kanji-shinohara/taskduo-connect.git",
+    "directory": "packages/desktop-agent"
+  },
   "private": true,
   "type": "module",
   "scripts": {
