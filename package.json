@@ -5,6 +5,10 @@
   "description": "TaskDuo Connect: Open Source AI Agent Integration Hub (SDK, MCP Server, Worker Daemon, Desktop Agent)",
   "author": "TaskDuo Authors",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kanji-shinohara/taskduo-connect.git"
+  },
   "workspaces": [
     "packages/*"
   ],

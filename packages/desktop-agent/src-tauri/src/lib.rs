@@ -1,8 +1,9 @@
 mod agent_execution;
 
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
@@ -180,10 +181,13 @@ fn detect_system_locale() -> String {
 }
 
 fn generate_csrf_state() -> String {
-    let mut buf = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        if f.read_exact(&mut buf).is_ok() {
-            return buf.iter().map(|b| format!("{:02x}", b)).collect();
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 16];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut buf).is_ok() {
+                return buf.iter().map(|b| format!("{:02x}", b)).collect();
+            }
         }
     }
     let nanos = SystemTime::now()
@@ -193,6 +197,21 @@ fn generate_csrf_state() -> String {
     format!("state_{:032x}_{}", nanos, std::process::id())
 }
 
+fn resolve_python_binary() -> &'static str {
+    #[cfg(unix)]
+    {
+        if std::path::Path::new("/usr/bin/python3").exists() {
+            return "/usr/bin/python3";
+        }
+        "python3"
+    }
+    #[cfg(not(unix))]
+    {
+        "python"
+    }
+}
+
+#[cfg(unix)]
 const CLI_LOGIN_PY_SCRIPT: &str = r#"
 import glob, json, os, pty, re, select, shutil, struct, subprocess, sys, termios, fcntl, time
 
@@ -248,7 +267,7 @@ else:
     key, label, bin_name, args = "kiro", "Kiro CLI", "kiro-cli", ["login", "--license", "free"]
 
 bin_path = shutil.which(bin_name)
-if not bin_path and key == "kiro" and os.path.exists("/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"):
+if not bin_path and key == "kiro" and sys.platform == "darwin" and os.path.exists("/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"):
     bin_path = "/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli"
 
 if not bin_path:
@@ -326,21 +345,26 @@ if authed:
     notify(f"{label} のログインが完了しました！", "TaskDuo Agent: ログイン完了", label)
 "#;
 
-fn spawn_cli_login_in_background(agent: &str) {
-    let agent_owned = agent.to_string();
-    std::thread::spawn(move || {
-        let python_bin = if std::path::Path::new("/usr/bin/python3").exists() {
-            "/usr/bin/python3"
-        } else {
-            "python3"
-        };
-        let _ = std::process::Command::new(python_bin)
-            .args(["-c", CLI_LOGIN_PY_SCRIPT, &agent_owned])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    });
+fn spawn_cli_login_in_background(agent: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let agent_owned = agent.to_string();
+        std::thread::spawn(move || {
+            let python_bin = resolve_python_binary();
+            let _ = std::process::Command::new(python_bin)
+                .args(["-c", CLI_LOGIN_PY_SCRIPT, &agent_owned])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        });
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = agent;
+        Err("Interactive PTY CLI login is only supported on macOS and Linux (Unix). Please run the CLI login command in your terminal.".to_string())
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -373,31 +397,35 @@ pub struct AllAuthStatuses {
     pub kiro: AuthStatusItem,
 }
 
-fn build_credit_monitor_script_candidates() -> Vec<PathBuf> {
+fn build_credit_monitor_script_candidates(resource_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        let home_dir = PathBuf::from(&home);
-        candidates.push(
-            home_dir.join("workspace/personal/all-repositories/public/typescript/taskduo-connect/packages/worker/scripts/credit_monitor.py"),
-        );
-        candidates.push(
-            home_dir.join("workspace/personal/all-repositories/private/typescript/TaskDuo/backend/scripts/credit_monitor.py"),
-        );
+    if let Ok(scripts_dir) = std::env::var("TASKDUO_SCRIPTS_DIR") {
+        let trimmed = scripts_dir.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("credit_monitor.py"));
+        }
     }
+    if let Some(res_dir) = resource_dir {
+        candidates.push(res_dir.join("scripts").join("credit_monitor.py"));
+        candidates.push(res_dir.join("credit_monitor.py"));
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            candidates.push(exe_dir.join("scripts").join("credit_monitor.py"));
+            candidates.push(exe_dir.join("credit_monitor.py"));
+        }
+    }
+    #[cfg(target_os = "macos")]
     candidates.push(PathBuf::from(
         "/Applications/TaskDuo.app/Contents/MacOS/scripts/credit_monitor.py",
     ));
     candidates
 }
 
-fn query_auth_statuses() -> AllAuthStatuses {
-    let python_bin = if std::path::Path::new("/usr/bin/python3").exists() {
-        "/usr/bin/python3"
-    } else {
-        "python3"
-    };
+fn query_auth_statuses(resource_dir: Option<&Path>) -> AllAuthStatuses {
+    let python_bin = resolve_python_binary();
 
-    for s_path in build_credit_monitor_script_candidates() {
+    for s_path in build_credit_monitor_script_candidates(resource_dir) {
         if s_path.exists() {
             if let Ok(output) = std::process::Command::new(python_bin)
                 .arg(&s_path)
@@ -476,8 +504,9 @@ fn query_auth_statuses() -> AllAuthStatuses {
 }
 
 #[tauri::command]
-fn get_auth_statuses() -> AllAuthStatuses {
-    query_auth_statuses()
+fn get_auth_statuses(app: tauri::AppHandle) -> AllAuthStatuses {
+    let resource_dir = app.path().resource_dir().ok();
+    query_auth_statuses(resource_dir.as_deref())
 }
 
 fn get_config_file_path() -> Option<PathBuf> {
@@ -655,7 +684,7 @@ fn save_agent_config(
 
 #[tauri::command]
 fn login_cli_agent(agent: String) -> Result<String, String> {
-    spawn_cli_login_in_background(&agent);
+    spawn_cli_login_in_background(&agent)?;
     Ok(agent)
 }
 
@@ -730,11 +759,7 @@ fn run_server_quick_login_sync(
     worker_name: &str,
     silent: bool,
 ) -> Result<String, String> {
-    let python_bin = if std::path::Path::new("/usr/bin/python3").exists() {
-        "/usr/bin/python3"
-    } else {
-        "python3"
-    };
+    let python_bin = resolve_python_binary();
 
     // 1. First check if LaunchAgent / Keychain already has a valid TASKDUO_API_KEY
     let (_, _, plist_key) = read_worker_launch_agent_env();
@@ -745,12 +770,15 @@ fn run_server_quick_login_sync(
             worker_name.to_string(),
         );
         if !silent {
-            let _ = std::process::Command::new("osascript")
-                .args([
-                    "-e",
-                    "display notification \"TaskDuo サーバーへのワンクリックログインが完了しました！\" with title \"TaskDuo Agent: ログイン完了\"",
-                ])
-                .output();
+            #[cfg(target_os = "macos")]
+            {
+                let _ = std::process::Command::new("osascript")
+                    .args([
+                        "-e",
+                        "display notification \"TaskDuo サーバーへのワンクリックログインが完了しました！\" with title \"TaskDuo Agent: ログイン完了\"",
+                    ])
+                    .output();
+            }
         }
         return Ok(existing_key);
     }
@@ -1129,8 +1157,10 @@ pub fn run() {
             let kiro_item = login_kiro_i.clone();
             let loc_str = locale.clone();
 
+            let resource_dir = app.path().resource_dir().ok();
+
             // Initial tray menu state update
-            let initial_st = query_auth_statuses();
+            let initial_st = query_auth_statuses(resource_dir.as_deref());
             update_tray_menu_items(
                 &loc_str,
                 &initial_st,
@@ -1142,9 +1172,10 @@ pub fn run() {
             );
 
             // Periodic tray menu refresh thread (every 10 seconds)
+            let refresh_resource_dir = resource_dir.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(10));
-                let st = query_auth_statuses();
+                let st = query_auth_statuses(refresh_resource_dir.as_deref());
                 update_tray_menu_items(
                     &loc_str,
                     &st,
@@ -1188,16 +1219,16 @@ pub fn run() {
                         });
                     }
                     "login_agy" => {
-                        spawn_cli_login_in_background("agy");
+                        let _ = spawn_cli_login_in_background("agy");
                     }
                     "login_claude" => {
-                        spawn_cli_login_in_background("claude");
+                        let _ = spawn_cli_login_in_background("claude");
                     }
                     "login_codex" => {
-                        spawn_cli_login_in_background("codex");
+                        let _ = spawn_cli_login_in_background("codex");
                     }
                     "login_kiro" => {
-                        spawn_cli_login_in_background("kiro");
+                        let _ = spawn_cli_login_in_background("kiro");
                     }
                     "settings" => {
                         if let Some(window) = app.get_webview_window("main") {
@@ -1232,4 +1263,43 @@ pub fn run() {
                 app.state::<agent_execution::ActiveAttempts>().shutdown();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn credit_monitor_candidates_prefer_env_and_resource_dir_without_personal_paths() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let prev = std::env::var_os("TASKDUO_SCRIPTS_DIR");
+        std::env::set_var("TASKDUO_SCRIPTS_DIR", "/tmp/custom-scripts");
+
+        let res_dir = PathBuf::from("/tmp/tauri-resources");
+        let candidates = build_credit_monitor_script_candidates(Some(&res_dir));
+
+        assert_eq!(
+            candidates.first(),
+            Some(&PathBuf::from("/tmp/custom-scripts/credit_monitor.py"))
+        );
+        assert!(candidates.contains(&PathBuf::from("/tmp/tauri-resources/scripts/credit_monitor.py")));
+        assert!(candidates.contains(&PathBuf::from("/tmp/tauri-resources/credit_monitor.py")));
+        assert!(candidates.iter().all(|c| c.file_name().and_then(|n| n.to_str()) == Some("credit_monitor.py")));
+
+        match prev {
+            Some(v) => std::env::set_var("TASKDUO_SCRIPTS_DIR", v),
+            None => std::env::remove_var("TASKDUO_SCRIPTS_DIR"),
+        }
+    }
+
+    #[test]
+    fn python_binary_and_csrf_state_are_valid() {
+        let py = resolve_python_binary();
+        assert!(!py.is_empty());
+        let state = generate_csrf_state();
+        assert!(!state.is_empty());
+    }
 }

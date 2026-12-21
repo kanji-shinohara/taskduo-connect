@@ -42,6 +42,9 @@ npm run build
 
 ---
 
+- [Getting Started](docs/GETTING_STARTED.md)
+- [Versioning & Release Policy](docs/RELEASING.md)
+
 ## Pull Request Guidelines
 
 1. Fork the repository and create a new feature branch (`git checkout -b feat/my-awesome-feature`).

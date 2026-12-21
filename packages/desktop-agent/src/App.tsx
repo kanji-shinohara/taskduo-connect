@@ -655,7 +655,7 @@ function App() {
             </label>
             <input
               type="text"
-              placeholder="My-MacBook-Pro"
+              placeholder="my-workstation"
               value={localName}
               onChange={(e) => setLocalName(e.target.value)}
               className="w-full h-9 px-3 text-xs bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-blue-500 transition-all"
