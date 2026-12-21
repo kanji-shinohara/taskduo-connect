@@ -54,6 +54,7 @@ export interface WorkerOptions {
   workerName?: string;
   pollIntervalMs?: number;
   busyHeartbeatIntervalMs?: number;
+  maxConcurrency?: number;
   client?: TaskDuoClient;
   allowRemotePostcheck?: boolean;
   postcheckRegistry?: PostcheckRegistry;
@@ -162,13 +163,23 @@ export class WorkerRunner {
   private client: TaskDuoClient;
   private workerName: string;
   private pollIntervalMs: number;
-  private isBusy = false;
+  private readonly maxConcurrency: number;
+  private nextPollDelayMs?: number;
   private shouldStop = false;
   private readonly pollDelay = new AbortController();
   private readonly postcheckRegistry?: PostcheckRegistry;
   private pendingClaimRequestId?: string;
   private inFlightPoll?: Promise<void>;
-  private activeExecution: { requestStop: (reason: AttemptStopReason) => void; done: Promise<void> } | null = null;
+  private readonly activeExecutions = new Map<
+    string,
+    { requestStop: (reason: AttemptStopReason) => void; done: Promise<void> }
+  >();
+  private get isBusy(): boolean {
+    return this.activeExecutions.size > 0;
+  }
+  private get availableSlots(): number {
+    return Math.max(0, this.maxConcurrency - this.activeExecutions.size);
+  }
   private isCheckingHealth = false;
   private creditCheckPromise: Promise<void> | null = null;
   private busyHeartbeatInterval?: ReturnType<typeof setInterval>;
@@ -197,6 +208,8 @@ export class WorkerRunner {
       process.env.TASKDUO_WORKER_NAME ||
       `Worker-${os.hostname().replace(/[^a-zA-Z0-9_-]/g, "_")}`;
     this.pollIntervalMs = options.pollIntervalMs || 5000;
+    const configuredMax = options.maxConcurrency ?? Number(process.env.TASKDUO_WORKER_MAX_CONCURRENCY || "1");
+    this.maxConcurrency = Number.isInteger(configuredMax) && configuredMax >= 1 ? Math.min(8, configuredMax) : 1;
     this.busyHeartbeatIntervalMs = options.busyHeartbeatIntervalMs ?? 20000;
     const enablePostcheck = options.allowRemotePostcheck ?? process.env.TASKDUO_WORKER_ALLOW_REMOTE_POSTCHECK === "1";
     // With an empty registry the worker supports file checks only.
@@ -208,7 +221,9 @@ export class WorkerRunner {
 
   stop(): void {
     this.shouldStop = true;
-    this.activeExecution?.requestStop("worker_shutdown");
+    for (const active of this.activeExecutions.values()) {
+      active.requestStop("worker_shutdown");
+    }
     this.pollDelay.abort();
     if (this.healthInterval) clearInterval(this.healthInterval);
     if (this.creditInterval) clearInterval(this.creditInterval);
@@ -218,20 +233,21 @@ export class WorkerRunner {
   async stopAndDrain(): Promise<void> {
     this.stop();
     await this.inFlightPoll;
-    await this.activeExecution?.done;
+    await Promise.allSettled([...this.activeExecutions.values()].map((entry) => entry.done));
   }
 
-  private async trackExecution(run: (execution: ExecutionStop) => Promise<void>): Promise<void> {
-    this.isBusy = true;
+  private async trackExecution(
+    run: (execution: ExecutionStop) => Promise<void>,
+    executionKey: string = randomUUID(),
+  ): Promise<void> {
     const execution = createExecutionStop();
     if (this.shouldStop) execution.requestStop("worker_shutdown");
     const done = Promise.resolve().then(() => run(execution));
-    this.activeExecution = { requestStop: execution.requestStop, done };
+    this.activeExecutions.set(executionKey, { requestStop: execution.requestStop, done });
     try {
       await done;
     } finally {
-      this.activeExecution = null;
-      this.isBusy = false;
+      this.activeExecutions.delete(executionKey);
     }
   }
 
@@ -525,11 +541,14 @@ export class WorkerRunner {
       if (this.shouldStop) return;
       const response = await this.client.sendHeartbeat({
         name: this.workerName,
-        status: this.isBusy ? "busy" : "idle",
+        status: this.availableSlots === 0 ? "busy" : "idle",
         healthStatus: this.cachedHealth,
         runners: this.cachedRunners,
         quota: this.cachedQuota,
         systemResources: this.cachedSystemResources,
+        activeAttemptIds: [...this.activeExecutions.keys()],
+        availableSlots: this.availableSlots,
+        maxConcurrency: this.maxConcurrency,
       });
       if (honorRefresh && response.refreshQuota && !this.shouldStop) {
         void this.updateWorkerCredits(true);
@@ -563,9 +582,11 @@ export class WorkerRunner {
     );
 
     while (!this.shouldStop) {
-      if (!this.isBusy) await this.poll();
+      if (this.availableSlots > 0) await this.poll();
       if (this.shouldStop) break;
-      await sleep(this.pollIntervalMs, undefined, { signal: this.pollDelay.signal }).catch((error: Error) => {
+      const delayMs = this.nextPollDelayMs ?? this.pollIntervalMs;
+      this.nextPollDelayMs = undefined;
+      await sleep(delayMs, undefined, { signal: this.pollDelay.signal }).catch((error: Error) => {
         if (error.name !== "AbortError") throw error;
       });
     }
@@ -585,15 +606,29 @@ export class WorkerRunner {
       const claimRequestId = this.pendingClaimRequestId ??= randomUUID();
       const response = await this.client.pollWorkerTasks({
         name: this.workerName,
-        status: "idle",
+        status: this.availableSlots > 0 ? "idle" : "busy",
         protocolVersion: WORKER_PROTOCOL_VERSION_V2,
-        capabilities: { ...DEFAULT_V2_WORKER_CAPABILITIES, remotePostcheck: Boolean(this.postcheckRegistry) },
+        capabilities: {
+          ...DEFAULT_V2_WORKER_CAPABILITIES,
+          remotePostcheck: Boolean(this.postcheckRegistry),
+          concurrentAttempts: this.maxConcurrency > 1,
+        },
         claimRequestId,
         healthStatus: this.cachedHealth,
         runners: this.cachedRunners,
         quota: this.cachedQuota,
         systemResources: this.cachedSystemResources,
+        activeAttemptIds: [...this.activeExecutions.keys()],
+        availableSlots: this.availableSlots,
+        maxConcurrency: this.maxConcurrency,
       });
+      if (
+        typeof response.recommendedPollIntervalMs === "number" &&
+        Number.isFinite(response.recommendedPollIntervalMs) &&
+        response.recommendedPollIntervalMs > 0
+      ) {
+        this.nextPollDelayMs = Math.min(60_000, Math.max(500, Math.round(response.recommendedPollIntervalMs)));
+      }
       this.pendingClaimRequestId = undefined;
       const leases = Array.isArray(response.attempts) ? response.attempts : [];
       const isLeasedPoll = response.protocolVersion === WORKER_PROTOCOL_VERSION_V2 || leases.length > 0;
@@ -607,7 +642,13 @@ export class WorkerRunner {
       if (response.refreshQuota) void this.updateWorkerCredits(true);
       this.handleCliLoginRequests(response.cliLogin);
       if (leases.length) {
-        await this.executeLeasedBatch(response.tasks ?? [], leases);
+        if (this.maxConcurrency > 1 && leases.length === 1) {
+          const lease = leases[0];
+          const task = (response.tasks ?? []).find((t) => t.id === lease.taskId);
+          void this.executeLeasedAttempt(task, lease);
+        } else {
+          await this.executeLeasedBatch(response.tasks ?? [], leases);
+        }
       } else {
         await this.settleLegacyClaims(legacyTasks);
       }
@@ -666,7 +707,7 @@ export class WorkerRunner {
       postcheckRegistry: this.postcheckRegistry,
       systemResources: () => this.cachedSystemResources,
     }, queued?.ready);
-    return queued ? run(queued.execution) : this.trackExecution(run);
+    return queued ? run(queued.execution) : this.trackExecution(run, lease.attemptId);
   }
 
   private async executeTask(task: Task): Promise<void> {

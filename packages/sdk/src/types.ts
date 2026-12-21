@@ -255,6 +255,9 @@ export interface WorkerPollPayload {
   runners?: Record<string, RunnerStatusInfo>;
   quota?: Record<string, unknown>;
   systemResources?: WorkerSystemResources;
+  activeAttemptIds?: string[];
+  availableSlots?: number;
+  maxConcurrency?: number;
 }
 
 export type CliLoginAgent = "agy" | "claude" | "codex" | "kiro";
@@ -274,6 +277,8 @@ export interface WorkerPollResponse {
   /** CLI one-click login requests the server asks this worker to start locally */
   cliLogin?: CliLoginAgent[];
   tasks: Task[];
+  admission?: Record<string, unknown>;
+  recommendedPollIntervalMs?: number;
   command?: "stop" | "restart" | "noop";
 }
 

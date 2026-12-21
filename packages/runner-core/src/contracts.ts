@@ -7,6 +7,7 @@ const CAPABILITY_KEYS = {
   structured_finish: "structuredFinish",
   process_tree_kill: "processTreeKill",
   remote_postcheck: "remotePostcheck",
+  concurrent_attempts: "concurrentAttempts",
 } as const;
 
 export type WorkerCapability = keyof typeof CAPABILITY_KEYS;
@@ -16,6 +17,7 @@ export interface WorkerCapabilities {
   structuredFinish: boolean;
   processTreeKill: boolean;
   remotePostcheck: boolean;
+  concurrentAttempts?: boolean;
 }
 
 export const DEFAULT_V2_WORKER_CAPABILITIES: Readonly<WorkerCapabilities> = Object.freeze({
@@ -23,6 +25,7 @@ export const DEFAULT_V2_WORKER_CAPABILITIES: Readonly<WorkerCapabilities> = Obje
   structuredFinish: true,
   processTreeKill: true,
   remotePostcheck: false,
+  concurrentAttempts: false,
 });
 
 type CapabilityInput = Partial<WorkerCapabilities> | readonly string[] | null | undefined;
@@ -33,6 +36,7 @@ export function normalizeWorkerCapabilities(input?: CapabilityInput): WorkerCapa
     structuredFinish: hasWorkerCapability(input, "structured_finish"),
     processTreeKill: hasWorkerCapability(input, "process_tree_kill"),
     remotePostcheck: hasWorkerCapability(input, "remote_postcheck"),
+    concurrentAttempts: hasWorkerCapability(input, "concurrent_attempts"),
   };
 }
 
