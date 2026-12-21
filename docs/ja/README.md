@@ -47,10 +47,11 @@ graph TB
 
 | パッケージ | バージョン | 役割・説明 |
 | :--- | :--- | :--- |
-| [**`@taskduo/sdk`**](../../packages/sdk) | `1.0.0` | TaskDuo REST API の型安全な TypeScript / JS クライアント |
-| [**`@taskduo/mcp-server`**](../../packages/mcp-server) | `1.0.0` | Claude Code, Cursor 等から利用可能な公式 Model Context Protocol サーバー |
-| [**`@taskduo/worker`**](../../packages/worker) | `1.0.0` | バックグラウンドでタスクをロングポーリングし自律実行するワーカーデーモン |
-| [**`taskduo-agent`**](../../packages/desktop-agent) | `1.0.0` | 各エージェントの状態・クォータ残量を常駐監視するトレイGUI |
+| [**`@taskduo/runner-core`**](../../packages/runner-core) | `0.1.0` | 依存関係ゼロの実行契約・ストリームパーサー・プロセスライフサイクル共通基盤 |
+| [**`@taskduo/sdk`**](../../packages/sdk) | `1.0.1` | TaskDuo REST API の型安全な TypeScript / JS クライアント |
+| [**`@taskduo/mcp-server`**](../../packages/mcp-server) | `1.0.1` | Claude Code, Cursor 等から利用可能な公式 Model Context Protocol サーバー |
+| [**`@taskduo/worker`**](../../packages/worker) | `1.0.1` | バックグラウンドでタスクをロングポーリングし自律実行するワーカーデーモン |
+| [**`taskduo-agent`**](../../packages/desktop-agent) | `1.0.1` | 各エージェントの状態・クォータ残量を常駐監視するトレイGUI |
 
 ---
 

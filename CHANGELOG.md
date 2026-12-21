@@ -13,8 +13,9 @@ and package versioning follows the policy in [docs/RELEASING.md](docs/RELEASING.
 - **Documentation**: Added root `CHANGELOG.md` and release/versioning policy (`docs/RELEASING.md`).
 
 ### Changed
-- **`@taskduo/sdk`**, **`@taskduo/mcp-server`**, **`@taskduo/worker`**: Adopted `@taskduo/runner-core` and worker protocol v2 attempt contracts across client, MCP tools, and worker execution.
-- **`@taskduo/desktop-agent`**: Updated Cargo/npm package metadata and replaced the workstation placeholder in `App.tsx`.
+- **`@taskduo/sdk`**, **`@taskduo/mcp-server`**, **`@taskduo/worker`**: Adopted `@taskduo/runner-core` and worker protocol v2 attempt contracts across client, MCP tools, and worker execution, and added `prepack` build hooks for npm packaging.
+- **`@taskduo/desktop-agent`**: Unified `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` at version `1.0.1`, updated Cargo/npm package metadata, and replaced the workstation placeholder in `App.tsx`.
+- **Documentation**: Finalized independent SemVer policy, initial npm publish order (`@taskduo/runner-core` -> `@taskduo/sdk` -> `@taskduo/mcp-server` / `@taskduo/worker`), and synchronized package version tables in `README.md` and `docs/ja/README.md`.
 
 ### Fixed
 - **`@taskduo/worker`**: Preserved `USER` and `LOGNAME` in minimal runtime environments for macOS Keychain-backed CLIs.
