@@ -716,6 +716,13 @@ def run_cli_command(cmd, target, max_wait_seconds=None):
 def _parse_agy_limit(block):
     percent = re.search(r"(?<![\d.,-])(-?\d+(?:[.,]\d+)?)\s*%", block)
     if not percent:
+        if re.search(r"\bdisabled\s*:", block, re.I):
+            return {
+                "remaining_percent": 0.0,
+                "used_percent": 100.0,
+                "refreshes_in": "N/A",
+                "disabled": True,
+            }
         return None
     remaining = float(percent.group(1).replace(",", "."))
     if not 0 <= remaining <= 100:

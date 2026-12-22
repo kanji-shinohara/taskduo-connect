@@ -374,6 +374,31 @@ class TestKiroInteraction(unittest.TestCase):
         self.assertFalse(credit_monitor.should_exit_agy_early(two, 7.99))
         self.assertFalse(credit_monitor.should_exit_agy_early(two, 8.0))
 
+    def test_agy_disabled_five_hour_limit_when_weekly_exhausted(self):
+        screen = (
+            "GEMINI MODELS\\n"
+            "  Weekly Limit Remaining\\n"
+            "[██████████] 77.87%\\n"
+            "Refreshes in 4d 10h 27m\\n"
+            "  Five Hour Limit Remaining\\n"
+            "[██████████] 94.25%\\n"
+            "Refreshes in 27m\\n"
+            "CLAUDE AND GPT MODELS\\n"
+            "  Weekly Limit Remaining\\n"
+            "[░░░░░░░░░░] 0.00%\\n"
+            "Refreshes in 10h 18m\\n"
+            "  Five Hour Limit Remaining\\n"
+            "Disabled: You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully re\\n"
+        )
+        parsed = credit_monitor.parse_agy(screen)
+        self.assertEqual(parsed["claude_gpt_weekly_limit"]["remaining_percent"], 0.0)
+        self.assertEqual(parsed["claude_gpt_weekly_limit"]["refreshes_in"], "10h 18m")
+        self.assertIn("claude_gpt_five_hour_limit", parsed)
+        self.assertEqual(parsed["claude_gpt_five_hour_limit"]["remaining_percent"], 0.0)
+        self.assertEqual(parsed["claude_gpt_five_hour_limit"]["used_percent"], 100.0)
+        self.assertTrue(parsed["claude_gpt_five_hour_limit"]["disabled"])
+        self.assertTrue(credit_monitor.should_exit_agy_early(screen, 0.0))
+
 suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestKiroInteraction)
 result = unittest.TextTestRunner().run(suite)
 assert result.wasSuccessful()
