@@ -3,14 +3,35 @@ import os from "node:os";
 import path from "node:path";
 import {
   BoundedText, stripAnsi, WorkingDirectoryMissingError,
-  type AttemptStopReason, type ChildProcessExitResult, type ExecutionAttemptLease,
+  type AttemptStopReason, type ChildProcessExitResult, type ExecutionAttemptLease, type LeaseRetryContext,
 } from "@taskduo/runner-core";
 import { retryTransientRequest, type Task, type TaskDuoClient } from "@taskduo/sdk";
 import { quoteCmdShimArgument, runChild, type ExecutionStop } from "./childExecution.js";
 import { buildAgentCommand, type AgentExecutionOptions } from "./commandBuilder.js";
 import { AgentStreamFormatter } from "./streamFormatter.js";
 
-export function buildWorkerTaskPrompt(task: Task, agentType: string, leased = false): string {
+export interface WorkerPromptOptions {
+  leased?: boolean;
+  retryContext?: LeaseRetryContext | null;
+}
+
+function agentSupportsMcp(agentType: string): boolean {
+  const normalizedAgent = String(agentType || "").trim().toLowerCase();
+  return (
+    normalizedAgent === "antigravity" ||
+    normalizedAgent === "claude" ||
+    normalizedAgent === "claude-code"
+  );
+}
+
+export function buildWorkerTaskPrompt(
+  task: Task,
+  agentType: string,
+  leasedOrOptions: boolean | WorkerPromptOptions = false,
+): string {
+  const options: WorkerPromptOptions =
+    typeof leasedOrOptions === "boolean" ? { leased: leasedOrOptions } : leasedOrOptions;
+  const supportsMcp = agentSupportsMcp(agentType);
   let prompt = task.content || task.description || task.title;
   const rawDods =
     typeof task.dods === "string" ? JSON.parse(task.dods) : task.dods;
@@ -21,15 +42,25 @@ export function buildWorkerTaskPrompt(task: Task, agentType: string, leased = fa
           `${i + 1}. [${d?.completed ? "x" : " "}] ${d?.text || d}`,
       )
       .join("\n");
-    const normalizedAgent = String(agentType || "").trim().toLowerCase();
-    const supportsMcp =
-      normalizedAgent === "antigravity" ||
-      normalizedAgent === "claude" ||
-      normalizedAgent === "claude-code";
-    const completionInstruction = supportsMcp && !leased
-      ? `Please complete all DoD items and call task_complete(id: "${task.id}") when finished.`
+    const completionInstruction = supportsMcp
+      ? `Task ID: ${task.id}\nWhen all work and DoD checks pass, call TaskDuo MCP task_complete(id: "${task.id}", summary: "...", dods: [...all items with completed: true]) before exiting (unless the task prompt explicitly forbids tool calls beyond a single command).`
       : `Please verify all DoD items and return the execution results in stdout (the Worker daemon will handle task completion in TaskDuo).`;
     prompt += `\n\n## Definition of Done (DoD)\n${dodList}\n\n${completionInstruction}`;
+  }
+  if (options.retryContext?.kind === "dod") {
+    const retry = options.retryContext;
+    const unclosedList = retry.incompleteDods?.length
+      ? retry.incompleteDods.map((text, idx) => `  ${idx + 1}. ${text}`).join("\n")
+      : "  (Verify all unclosed DoD items above)";
+    const retryBanner = [
+      `🚨 [DoD Retry ${retry.attempt}/${retry.maxAttempts}] Previous attempt finished without closing the DoD items in TaskDuo.`,
+      "Incomplete DoD items:",
+      unclosedList,
+      supportsMcp
+        ? `Action required: Verify whether the work from the previous attempt already succeeded before re-running external side effects, then call TaskDuo MCP task_complete(id: "${task.id}", summary: "...", dods: [...all items with completed: true]).`
+        : "Action required: Verify all DoD items and include the expected completion output in stdout.",
+    ].join("\n");
+    prompt = `${retryBanner}\n\n${prompt}`;
   }
   return prompt;
 }

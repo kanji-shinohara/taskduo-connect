@@ -121,6 +121,14 @@ export interface ArtifactManifestEntry {
   contentType?: string;
 }
 
+export interface LeaseRetryContext {
+  kind: "dod" | "infrastructure";
+  attempt: number;
+  maxAttempts: number;
+  previousFailureCategory?: string | null;
+  incompleteDods?: string[];
+}
+
 export interface ExecutionAttemptLease {
   attemptId: string;
   attemptScopeToken?: string | null;
@@ -139,6 +147,7 @@ export interface ExecutionAttemptLease {
   workingDirectory?: string | null;
   projectId?: string | null;
   postcheckSpec?: RemotePostcheckSpec | null;
+  retryContext?: LeaseRetryContext | null;
 }
 
 export interface AttemptHeartbeatRequest {
