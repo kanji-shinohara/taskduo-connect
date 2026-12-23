@@ -15,6 +15,7 @@ import {
   WORKER_PROTOCOL_VERSION_V2,
   WorkingDirectoryMissingError,
   type AttemptStopReason,
+  type LeaseRetryContext,
   type WorkerCapabilities,
 } from "@taskduo/runner-core/browser";
 import { LeasedAttemptLifetime, untilStopped } from "./leasedAttemptLifetime";
@@ -52,7 +53,16 @@ function requestId(): string {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-function taskPrompt(task: Task): string {
+function agentSupportsMcp(agentType?: string): boolean {
+  const normalized = String(agentType || "").trim().toLowerCase();
+  return normalized === "antigravity" || normalized === "claude" || normalized === "claude-code";
+}
+
+function taskPrompt(
+  task: Task,
+  agentType?: string,
+  retryContext?: LeaseRetryContext | null,
+): string {
   const content = task.content || task.description;
   let dods: unknown = task.dods;
   if (typeof dods === "string") {
@@ -67,9 +77,30 @@ function taskPrompt(task: Task): string {
       ? [`- [${dod.completed ? "x" : " "}] ${dod.text}`]
       : [])
     : [];
+  const supportsMcp = agentSupportsMcp(agentType);
+  const completionInstruction = requirements.length
+    ? supportsMcp
+      ? `Task ID: ${task.id}\nWhen all work and DoD checks pass, call TaskDuo MCP task_complete(id: "${task.id}", summary: "...", dods: [...all items with completed: true]) before exiting (unless the task prompt explicitly forbids tool calls beyond a single command).`
+      : "Please verify all DoD items and return the execution results in stdout (the Worker daemon will handle task completion in TaskDuo)."
+    : undefined;
+  const retryBanner = retryContext?.kind === "dod"
+    ? [
+        `🚨 [DoD Retry ${retryContext.attempt}/${retryContext.maxAttempts}] Previous attempt finished without closing the DoD items in TaskDuo.`,
+        "Incomplete DoD items:",
+        retryContext.incompleteDods?.length
+          ? retryContext.incompleteDods.map((text, idx) => `  ${idx + 1}. ${text}`).join("\n")
+          : "  (Verify all unclosed DoD items above)",
+        supportsMcp
+          ? `Action required: Verify whether the work from the previous attempt already succeeded before re-running external side effects, then call TaskDuo MCP task_complete(id: "${task.id}", summary: "...", dods: [...all items with completed: true]).`
+          : "Action required: Verify all DoD items and include the expected completion output in stdout.",
+      ].join("\n")
+    : undefined;
   return [
-    task.title, content,
+    retryBanner,
+    task.title,
+    content,
     requirements.length ? `## Definition of Done\n${requirements.join("\n")}` : undefined,
+    completionInstruction,
   ].filter(Boolean).join("\n\n");
 }
 
@@ -118,7 +149,7 @@ async function executeAgent(
   );
   if (!workingDir || !await lifetime.canSpawn()) return;
   const request = {
-    attemptId: lease.attemptId, runnerId: lease.aiAgent, prompt: taskPrompt(task),
+    attemptId: lease.attemptId, runnerId: lease.aiAgent, prompt: taskPrompt(task, lease.aiAgent, lease.retryContext),
     attemptScopeToken: lease.attemptScopeToken ?? undefined,
     model: lease.aiModel ?? undefined, effort: lease.effort ?? undefined,
     timeoutSec: lease.timeoutSec ?? undefined, leaseToken: lease.leaseToken,

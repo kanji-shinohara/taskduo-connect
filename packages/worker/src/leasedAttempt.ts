@@ -73,7 +73,10 @@ async function execute(
     cwd = workingDirectory;
     invocation = await runAgentInvocation(lease.aiAgent, {
       cwd,
-      prompt: buildWorkerTaskPrompt(claimedTask, lease.aiAgent, true),
+      prompt: buildWorkerTaskPrompt(claimedTask, lease.aiAgent, {
+        leased: true,
+        retryContext: lease.retryContext,
+      }),
       model: lease.aiModel,
       effort: lease.effort,
       timeoutMs,
