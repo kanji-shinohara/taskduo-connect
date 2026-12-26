@@ -639,3 +639,26 @@ test("desktop runs concurrent attempts when maxConcurrency > 1 and skips poll wh
     await daemon.stopAndDrain();
   }
 });
+
+test("desktop injects Task ID, task_complete guidance, and DoD retry warning when DoDs are present", async () => {
+  const requests = [];
+  await runLeasedAttempt({
+    async heartbeatAttempt() { return {}; },
+    async finishAttemptWithRetry() { return {}; },
+  }, "desktop", {
+    ...task,
+    dods: [{ text: "Verify output", completed: false }],
+  }, makeLease({
+    workingDirectory,
+    aiAgent: "claude",
+    retryContext: { kind: "dod", attempt: 2, maxAttempts: 4, incompleteDods: ["Verify output"] },
+  }), (command, args) => {
+    if (command === "validate_leased_working_directory") return Promise.resolve(args.workingDir === workingDirectory);
+    requests.push(args.request);
+    return Promise.resolve(completed);
+  }, new AbortController().signal);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].prompt, /^🚨 \[DoD Retry 2\/4\]/);
+  assert.match(requests[0].prompt, /Task ID: task-one/);
+  assert.match(requests[0].prompt, /task_complete\(id: "task-one"/);
+});

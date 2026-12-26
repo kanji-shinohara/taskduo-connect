@@ -196,8 +196,21 @@ test("unknown and unavailable dynamic runners are rejected; Kiro defers default/
     assert.ok(!config.args.includes("--model"));
   }
   assert.equal(getAgentSpawnEnv({ TASKDUO_AUTONOMOUS: "0" }).TASKDUO_AUTONOMOUS, "1");
-  assert.doesNotMatch(buildWorkerTaskPrompt(task, "claude", true), /task_complete/);
+  const leasedClaudePrompt = buildWorkerTaskPrompt(task, "claude", true);
+  assert.match(leasedClaudePrompt, /Task ID: task-1/);
+  assert.match(leasedClaudePrompt, /task_complete\(id: "task-1"/);
+  assert.doesNotMatch(leasedClaudePrompt, /Worker daemon will handle task completion/);
+  assert.match(buildWorkerTaskPrompt(task, "antigravity", { leased: true }), /task_complete\(id: "task-1"/);
+  assert.doesNotMatch(buildWorkerTaskPrompt(task, "codex", true), /task_complete/);
+  assert.match(buildWorkerTaskPrompt(task, "codex", true), /Worker daemon will handle task completion/);
   assert.match(buildWorkerTaskPrompt(task, "claude"), /task_complete/);
+  const retryPrompt = buildWorkerTaskPrompt(task, "claude", {
+    leased: true,
+    retryContext: { kind: "dod", attempt: 2, maxAttempts: 4, incompleteDods: ["Verify"] },
+  });
+  assert.match(retryPrompt, /^🚨 \[DoD Retry 2\/4\]/);
+  assert.match(retryPrompt, /1\. Verify/);
+  assert.match(retryPrompt, /before re-running external side effects/);
 });
 
 test("postcheck hashes local files, rejects traversal and symlinks, captures command and timeout results", async (t) => {
