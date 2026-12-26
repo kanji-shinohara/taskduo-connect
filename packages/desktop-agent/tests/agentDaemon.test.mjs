@@ -529,6 +529,117 @@ for (const attemptScopeToken of [undefined, null, "scope-desktop-fixture"]) {
   });
 }
 
+test("desktop sends systemResources from collect_system_resources on heartbeat and poll", async () => {
+  const sample = {
+    cpu: { cores: 8, usagePercent: 25.5, loadAvg: [2.04, 1.8, 1.5] },
+    memory: { totalBytes: 16_000_000_000, freeBytes: 8_000_000_000, usedBytes: 8_000_000_000, usagePercent: 50.0 },
+    disk: { totalBytes: 500_000_000_000, freeBytes: 200_000_000_000, usedBytes: 300_000_000_000, usagePercent: 60.0 },
+    updatedAt: "2026-12-26T06:00:00.000Z",
+  };
+  const heartbeats = [];
+  const polls = [];
+  const polled = deferred();
+  const client = {
+    async sendHeartbeat(payload) {
+      heartbeats.push(payload);
+      return { protocolVersion: 2 };
+    },
+    async pollWorkerTasks(payload) {
+      polls.push(payload);
+      polled.resolve();
+      return { protocolVersion: 2, tasks: [], attempts: [] };
+    },
+    async finishAttemptWithRetry() {},
+  };
+  const daemon = startAgentDaemon(
+    client,
+    "desktop",
+    async (command) => {
+      if (command === "collect_system_resources") return sample;
+      throw new Error(`unexpected command: ${command}`);
+    },
+    5000,
+  );
+  try {
+    await within(polled.promise);
+  } finally {
+    await daemon.stopAndDrain();
+  }
+  assert.deepEqual(heartbeats[0].systemResources, sample);
+  assert.deepEqual(polls[0].systemResources, sample);
+});
+
+test("desktop runs concurrent attempts when maxConcurrency > 1 and skips poll when slots are full", async () => {
+  const firstStarted = deferred();
+  const secondStarted = deferred();
+  const releaseBoth = deferred();
+  const busyHeartbeat = deferred();
+  const polls = [];
+  const heartbeats = [];
+  const attemptIds = ["a-1", "a-2"];
+  let pollCount = 0;
+
+  const client = {
+    async sendHeartbeat(payload) {
+      heartbeats.push(payload);
+      if (payload.status === "busy" && payload.availableSlots === 0) {
+        busyHeartbeat.resolve();
+      }
+      return { protocolVersion: 2 };
+    },
+    async pollWorkerTasks(payload) {
+      polls.push(payload);
+      pollCount += 1;
+      if (pollCount === 1) {
+        return {
+          protocolVersion: 2,
+          recommendedPollIntervalMs: 500,
+          tasks: [
+            { id: "t-1", title: "Task 1" },
+            { id: "t-2", title: "Task 2" },
+          ],
+          attempts: [
+            makeLease({ attemptId: attemptIds[0], taskId: "t-1", workingDirectory }),
+            makeLease({ attemptId: attemptIds[1], taskId: "t-2", workingDirectory }),
+          ],
+        };
+      }
+      return { protocolVersion: 2, tasks: [], attempts: [] };
+    },
+    async heartbeatAttempt() { return {}; },
+    async finishAttemptWithRetry() {},
+  };
+  const invoke = async (command, args) => {
+    if (command === "collect_system_resources") {
+      return { cpu: { cores: 4, usagePercent: 10, loadAvg: [0.4] }, updatedAt: new Date().toISOString() };
+    }
+    if (command === "validate_leased_working_directory") return args.workingDir === workingDirectory;
+    if (command === "run_leased_agent_attempt") {
+      if (args.request.attemptId === attemptIds[0]) firstStarted.resolve();
+      if (args.request.attemptId === attemptIds[1]) secondStarted.resolve();
+      await releaseBoth.promise;
+      return completed;
+    }
+    throw new Error(`unexpected command: ${command}`);
+  };
+  const daemon = startAgentDaemon(client, "desktop", invoke, 5000, undefined, { maxConcurrency: 2 });
+  try {
+    await within(Promise.all([firstStarted.promise, secondStarted.promise]));
+    await within(busyHeartbeat.promise);
+    assert.equal(polls.length, 1);
+    assert.equal(polls[0].capabilities.concurrentAttempts, true);
+    assert.equal(polls[0].maxConcurrency, 2);
+    assert.equal(polls[0].availableSlots, 2);
+    const busy = heartbeats.find((h) => h.status === "busy");
+    assert.ok(busy);
+    assert.equal(busy.availableSlots, 0);
+    assert.deepEqual([...busy.activeAttemptIds].sort(), attemptIds);
+  } finally {
+    releaseBoth.resolve();
+    await daemon.stopAndDrain();
+  }
+});
+
 test("desktop injects Task ID, task_complete guidance, and DoD retry warning when DoDs are present", async () => {
   const requests = [];
   await runLeasedAttempt({

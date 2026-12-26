@@ -4,6 +4,7 @@ import {
   type ExecutionAttemptLease,
   type Task,
   type TaskDuoClient,
+  type WorkerSystemResources,
 } from "@taskduo/sdk";
 import {
   BoundedText,
@@ -284,24 +285,77 @@ export interface AgentDaemon {
   stopAndDrain(): Promise<void>;
 }
 
+export interface AgentDaemonOptions {
+  maxConcurrency?: number;
+}
+
+function clampMaxConcurrency(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 1;
+  return Math.min(8, Math.max(1, Math.floor(value)));
+}
+
+function clampPollIntervalMs(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(60_000, Math.max(500, Math.round(value)));
+}
+
+async function sampleSystemResources(invoke: TauriInvoke): Promise<WorkerSystemResources | undefined> {
+  try {
+    const result = await invoke<WorkerSystemResources | undefined>("collect_system_resources");
+    if (result && typeof result === "object" && !Array.isArray(result) && result.cpu) return result;
+  } catch {
+    // Older native shells or test stubs may not implement collect_system_resources.
+  }
+  return undefined;
+}
+
 export function startAgentDaemon(
   client: AgentClient,
   workerName: string,
   invoke: TauriInvoke,
   intervalMs = 15000,
   onIncompatible?: (error: string) => void,
+  options?: AgentDaemonOptions,
 ): AgentDaemon {
   const shutdown = new AbortController();
+  const maxConcurrency = clampMaxConcurrency(options?.maxConcurrency);
+  const capabilities: WorkerCapabilities = {
+    ...DESKTOP_CAPABILITIES,
+    ...(maxConcurrency > 1 ? { concurrentAttempts: true } : {}),
+  };
+  const activeAttemptIds = new Set<string>();
+  const activePromises = new Set<Promise<void>>();
   let inFlightPoll: Promise<void> | undefined;
   let pendingClaimRequestId: string | undefined;
   let confirmed = false;
-  const payload = {
-    name: workerName, status: "idle", protocolVersion: WORKER_PROTOCOL_VERSION_V2,
-    capabilities: DESKTOP_CAPABILITIES,
-  } as const;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+
+  const buildPayload = async (status: "idle" | "busy") => {
+    const availableSlots = Math.max(0, maxConcurrency - activeAttemptIds.size);
+    const systemResources = await sampleSystemResources(invoke);
+    return {
+      name: workerName,
+      status,
+      protocolVersion: WORKER_PROTOCOL_VERSION_V2,
+      capabilities,
+      ...(maxConcurrency > 1 || activeAttemptIds.size > 0
+        ? {
+            maxConcurrency,
+            availableSlots,
+            activeAttemptIds: [...activeAttemptIds],
+          }
+        : {}),
+      ...(systemResources ? { systemResources } : {}),
+    };
+  };
 
   const stop = () => {
-    clearInterval(timer);
+    stopped = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
     shutdown.abort();
   };
   const pause = () => {
@@ -309,47 +363,127 @@ export function startAgentDaemon(
     onIncompatible?.(INCOMPATIBLE_SERVER);
     stop();
   };
-  const poll = async () => {
+  const scheduleNext = (delayMs: number) => {
+    if (stopped || shutdown.signal.aborted) return;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      schedule();
+    }, clampPollIntervalMs(delayMs, intervalMs));
+  };
+  const poll = async (): Promise<number> => {
+    let nextDelayMs = intervalMs;
     try {
+      const availableSlots = Math.max(0, maxConcurrency - activeAttemptIds.size);
+      const basePayload = await buildPayload(availableSlots > 0 ? "idle" : "busy");
+      if (shutdown.signal.aborted) return nextDelayMs;
+
       if (!confirmed && client.sendHeartbeat) {
-        const heartbeat = await client.sendHeartbeat(payload);
-        if (shutdown.signal.aborted) return;
-        if (heartbeat.protocolVersion !== WORKER_PROTOCOL_VERSION_V2) return pause();
+        const heartbeat = await client.sendHeartbeat(basePayload);
+        if (shutdown.signal.aborted) return nextDelayMs;
+        if (heartbeat.protocolVersion !== WORKER_PROTOCOL_VERSION_V2) {
+          pause();
+          return nextDelayMs;
+        }
         confirmed = true;
       }
+
+      if (availableSlots <= 0) {
+        if (client.sendHeartbeat) {
+          await client.sendHeartbeat(basePayload);
+        }
+        return nextDelayMs;
+      }
+
       pendingClaimRequestId ??= requestId();
-      const response = await client.pollWorkerTasks({ ...payload, claimRequestId: pendingClaimRequestId });
+      const response = await client.pollWorkerTasks({
+        ...basePayload,
+        claimRequestId: pendingClaimRequestId,
+      });
       pendingClaimRequestId = undefined;
+      nextDelayMs = clampPollIntervalMs(
+        (response as { recommendedPollIntervalMs?: number }).recommendedPollIntervalMs,
+        intervalMs,
+      );
       const legacyClaim = response.protocolVersion !== WORKER_PROTOCOL_VERSION_V2 &&
         !response.attempts?.length && Boolean(response.tasks?.length);
       if (legacyClaim || (response.protocolVersion !== WORKER_PROTOCOL_VERSION_V2 && response.attempts === undefined)) {
         await releaseLegacyTasks(client, response.tasks);
         if (!shutdown.signal.aborted) pause();
-        return;
+        return nextDelayMs;
       }
       const tasks = new Map(response.tasks?.map((task) => [task.id, task]));
-      let ready = Promise.resolve();
-      const executions = (response.attempts ?? []).map((lease) => {
-        ready = runLeasedAttempt(client, workerName, tasks.get(lease.taskId), lease, invoke, shutdown.signal, ready)
-          .catch(() => console.warn("[AgentDaemon] Attempt finish failed"));
-        return ready;
-      });
-      await Promise.all(executions);
+      const attempts = response.attempts ?? [];
+      if (maxConcurrency > 1) {
+        for (const lease of attempts) {
+          activeAttemptIds.add(lease.attemptId);
+          const execPromise = runLeasedAttempt(
+            client,
+            workerName,
+            tasks.get(lease.taskId),
+            lease,
+            invoke,
+            shutdown.signal,
+            Promise.resolve(),
+          )
+            .catch(() => console.warn("[AgentDaemon] Attempt finish failed"))
+            .finally(() => {
+              activeAttemptIds.delete(lease.attemptId);
+              activePromises.delete(execPromise);
+            });
+          activePromises.add(execPromise);
+        }
+      } else {
+        let ready = Promise.resolve();
+        const executions = attempts.map((lease) => {
+          activeAttemptIds.add(lease.attemptId);
+          const execPromise = runLeasedAttempt(
+            client,
+            workerName,
+            tasks.get(lease.taskId),
+            lease,
+            invoke,
+            shutdown.signal,
+            ready,
+          )
+            .catch(() => console.warn("[AgentDaemon] Attempt finish failed"))
+            .finally(() => {
+              activeAttemptIds.delete(lease.attemptId);
+              activePromises.delete(execPromise);
+            });
+          ready = execPromise;
+          activePromises.add(execPromise);
+          return execPromise;
+        });
+        await Promise.all(executions);
+      }
     } catch (error) {
       if (!confirmed && client.sendHeartbeat && error instanceof TaskDuoHttpError &&
-          [404, 405, 501].includes(error.status)) return pause();
+          [404, 405, 501].includes(error.status)) {
+        pause();
+        return nextDelayMs;
+      }
       if (isDefinitivePollFailure(error)) pendingClaimRequestId = undefined;
       console.warn("[AgentDaemon] Poll failed");
     }
+    return nextDelayMs;
   };
 
   const schedule = () => {
-    if (inFlightPoll || shutdown.signal.aborted) return;
-    inFlightPoll = poll().finally(() => { inFlightPoll = undefined; });
+    if (inFlightPoll || stopped || shutdown.signal.aborted) return;
+    inFlightPoll = poll()
+      .then((delayMs) => scheduleNext(delayMs))
+      .finally(() => { inFlightPoll = undefined; });
   };
   queueMicrotask(schedule);
-  const timer = setInterval(schedule, intervalMs);
-  return { stop, async stopAndDrain() { stop(); await inFlightPoll; } };
+  return {
+    stop,
+    async stopAndDrain() {
+      stop();
+      await inFlightPoll;
+      await Promise.allSettled([...activePromises]);
+    },
+  };
 }
 
 /** A replacement settings effect waits for all work from the preceding configuration. */

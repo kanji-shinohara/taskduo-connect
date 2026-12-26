@@ -27,9 +27,25 @@ export function useAgentDaemon(): boolean {
     if (!invoke) return;
 
     const client = new TaskDuoClient({ baseUrl: serverUrl, apiKey });
-    return daemonSlot.start(() => startAgentDaemon(
-      client, workerName, invoke, undefined, () => setIncompatible(true),
-    ));
+    let cancelled = false;
+    let releaseDaemon: (() => void) | undefined;
+    void invoke<{ max_concurrency?: number }>("get_initial_agent_config")
+      .catch(() => undefined)
+      .then((cfg) => {
+        if (cancelled) return;
+        releaseDaemon = daemonSlot.start(() => startAgentDaemon(
+          client,
+          workerName,
+          invoke,
+          undefined,
+          () => setIncompatible(true),
+          { maxConcurrency: cfg?.max_concurrency },
+        ));
+      });
+    return () => {
+      cancelled = true;
+      releaseDaemon?.();
+    };
   }, [isActive, serverUrl, apiKey, workerName]);
 
   return incompatible;
