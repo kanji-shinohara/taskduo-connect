@@ -1,4 +1,5 @@
 mod agent_execution;
+mod system_resources;
 
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
@@ -373,6 +374,8 @@ struct PersistedAgentConfig {
     server_url: String,
     api_key: String,
     worker_name: String,
+    #[serde(default)]
+    max_concurrency: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -653,11 +656,22 @@ fn get_initial_agent_config() -> PersistedAgentConfig {
         }
     }
 
+    if cfg.max_concurrency.is_none() {
+        if let Ok(raw) = std::env::var("TASKDUO_WORKER_MAX_CONCURRENCY") {
+            if let Ok(parsed) = raw.trim().parse::<u32>() {
+                cfg.max_concurrency = Some(parsed.clamp(1, 8));
+            }
+        }
+    } else if let Some(value) = cfg.max_concurrency {
+        cfg.max_concurrency = Some(value.clamp(1, 8));
+    }
+
     if should_persist && !cfg.api_key.trim().is_empty() {
         let _ = save_agent_config(
             cfg.server_url.clone(),
             cfg.api_key.clone(),
             cfg.worker_name.clone(),
+            cfg.max_concurrency,
         );
     }
 
@@ -669,12 +683,14 @@ fn save_agent_config(
     server_url: String,
     api_key: String,
     worker_name: String,
+    max_concurrency: Option<u32>,
 ) -> Result<(), String> {
     if let Some(path) = get_config_file_path() {
         let cfg = PersistedAgentConfig {
             server_url,
             api_key,
             worker_name,
+            max_concurrency: max_concurrency.map(|v| v.clamp(1, 8)),
         };
         let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
         std::fs::write(&path, json).map_err(|e| e.to_string())?;
@@ -764,10 +780,12 @@ fn run_server_quick_login_sync(
     // 1. First check if LaunchAgent / Keychain already has a valid TASKDUO_API_KEY
     let (_, _, plist_key) = read_worker_launch_agent_env();
     if let Some(existing_key) = plist_key.filter(|k| !k.trim().is_empty()) {
+        let existing_max = get_initial_agent_config().max_concurrency;
         let _ = save_agent_config(
             api_url.to_string(),
             existing_key.clone(),
             worker_name.to_string(),
+            existing_max,
         );
         if !silent {
             #[cfg(target_os = "macos")]
@@ -832,7 +850,12 @@ async fn login_server_one_click(
     }
 
     let key = login_via_browser(app, effective_url.clone()).await?;
-    let _ = save_agent_config(effective_url, key.clone(), effective_name);
+    let _ = save_agent_config(
+        effective_url,
+        key.clone(),
+        effective_name,
+        initial.max_concurrency,
+    );
     Ok(key)
 }
 
@@ -1085,6 +1108,7 @@ pub fn run() {
             get_initial_agent_config,
             save_agent_config,
             confirm_app_shutdown,
+            system_resources::collect_system_resources,
             agent_execution::validate_leased_working_directory,
             agent_execution::run_leased_agent_attempt,
             agent_execution::extend_leased_agent_attempt,
