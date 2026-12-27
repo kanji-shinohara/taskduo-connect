@@ -113,6 +113,9 @@ export async function resolveTaskDirectory(
       if (found) return found;
     }
   }
+  if (lease?.executionEnvironment === "cloud") {
+    return os.homedir();
+  }
   if (lease || embeddedProject || projectName || projectIds.length) {
     throw new WorkingDirectoryMissingError("No valid project directory configured");
   }

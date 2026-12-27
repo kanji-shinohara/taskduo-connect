@@ -27,7 +27,9 @@ function checkDirectory(cwd: string | undefined): void {
 export function buildBuiltInCommandSpec(options: BuiltInCommandSpecOptions): BuiltInCommandSpec {
   const runnerId = normalizeRunnerId(options.runnerId);
   if (!isBuiltInRunner(runnerId)) throw new UnsupportedRunnerError(runnerId);
-  checkDirectory(options.cwd);
+  if (options.executionEnvironment !== "cloud") {
+    checkDirectory(options.cwd);
+  }
 
   const platform = options.platform ?? process.platform;
   const paths = platform === "win32" ? win32 : posix;

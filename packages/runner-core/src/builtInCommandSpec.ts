@@ -1,7 +1,19 @@
 export const BUILT_IN_RUNNERS = ["antigravity", "claude", "codex", "kiro"] as const;
 export type BuiltInRunnerId = (typeof BUILT_IN_RUNNERS)[number];
+export const CLOUD_CAPABLE_RUNNERS = ["antigravity", "claude", "kiro"] as const;
+export type CloudCapableRunnerId = (typeof CLOUD_CAPABLE_RUNNERS)[number];
+export type ExecutionEnvironment = "local" | "cloud";
 export type RunnerPlatform = "darwin" | "linux" | "win32" | (string & {});
 export type RunnerStreamFormat = "stream-json" | "codex-jsonl" | "plain-text";
+
+export interface CloudExecutionOptions {
+  repo?: string | null;
+  project?: string | null;
+  newProject?: boolean;
+  session?: string | null;
+  environment?: string | null;
+  sessionName?: string | null;
+}
 
 export class UnsupportedRunnerError extends Error {
   readonly code = "UNSUPPORTED_RUNNER";
@@ -33,6 +45,11 @@ export function normalizeRunnerId(raw: string): string {
 
 export function isBuiltInRunner(id: string): id is BuiltInRunnerId {
   return BUILT_IN_RUNNERS.some((runner) => runner === id);
+}
+
+export function supportsCloudExecution(runnerId: string): boolean {
+  const normalized = normalizeRunnerId(runnerId);
+  return CLOUD_CAPABLE_RUNNERS.some((runner) => runner === normalized);
 }
 
 export function isDefaultModelAlias(model?: string | null): boolean {
@@ -83,6 +100,8 @@ export interface BuiltInCommandSpecOptions {
   directExecutable?: boolean;
   preferStdin?: boolean;
   requireStdin?: boolean;
+  executionEnvironment?: ExecutionEnvironment;
+  cloud?: CloudExecutionOptions | null;
 }
 
 export interface BuiltInCommandSpec {
@@ -114,10 +133,20 @@ function antigravityArgs(
   platform: RunnerPlatform,
 ): string[] {
   const args: string[] = [];
+  const isCloud = options.executionEnvironment === "cloud";
   if (options.logFile) args.push("--log-file", options.logFile);
-  const normalize = (directory: string) => platform === "win32" ? directory.toLowerCase() : directory;
-  if (options.cwd && normalize(options.cwd) !== normalize(options.homeDir ?? "")) {
-    args.push("--add-dir", options.cwd);
+  if (isCloud) {
+    args.push("--remote-agent");
+    if (options.cloud?.newProject) {
+      args.push("--new-project");
+    } else if (options.cloud?.project?.trim()) {
+      args.push("--project", options.cloud.project.trim());
+    }
+  } else {
+    const normalize = (directory: string) => platform === "win32" ? directory.toLowerCase() : directory;
+    if (options.cwd && normalize(options.cwd) !== normalize(options.homeDir ?? "")) {
+      args.push("--add-dir", options.cwd);
+    }
   }
   if (model) args.push("--model", model);
   if (options.effort && !/-(?:high|medium|low|xhigh|max)$/i.test(model ?? "")) {
@@ -133,28 +162,57 @@ function stdinCapableArgs(
   options: BuiltInCommandSpecOptions,
   model: string | undefined,
   useStdin: boolean,
-): string[] {
+): { args: string[]; useStdin: boolean; streamFormat: RunnerStreamFormat } {
+  const isCloud = options.executionEnvironment === "cloud";
   const args: string[] = [];
   switch (runnerId) {
-    case "claude":
+    case "claude": {
+      if (isCloud) {
+        const session = options.cloud?.session?.trim();
+        if (session) {
+          args.push("--cloud", session, "-p");
+          if (!useStdin) args.push(options.prompt);
+          args.push("--output-format", "stream-json", "--verbose");
+          if (model) args.push("--model", model);
+          if (options.effort) args.push("--effort", options.effort);
+          return { args, useStdin, streamFormat: "stream-json" };
+        }
+        args.push("--cloud", options.prompt);
+        if (options.cloud?.environment?.trim()) args.push("--environment", options.cloud.environment.trim());
+        if (options.cloud?.sessionName?.trim()) args.push("--name", options.cloud.sessionName.trim());
+        if (model) args.push("--model", model);
+        if (options.effort) args.push("--effort", options.effort);
+        return { args, useStdin: false, streamFormat: "plain-text" };
+      }
       args.push("-p");
       if (!useStdin) args.push(options.prompt);
       args.push("--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions");
       if (model) args.push("--model", model);
-      break;
+      return { args, useStdin, streamFormat: "stream-json" };
+    }
     case "codex":
+      if (isCloud) {
+        throw new UnsupportedRunnerError(runnerId, "Cloud execution is not supported");
+      }
       args.push("exec", "--json", "--dangerously-bypass-approvals-and-sandbox");
       if (options.cwd) args.push("-C", options.cwd);
       if (model) args.push("-m", model);
       args.push(useStdin ? "-" : options.prompt);
-      break;
+      return { args, useStdin, streamFormat: "codex-jsonl" };
     case "kiro":
+      if (isCloud) {
+        args.push("chat", "--agent-engine", "v3", "--no-interactive", "--cloud");
+        if (options.cloud?.repo?.trim()) args.push("--repo", options.cloud.repo.trim());
+        if (model) args.push("--model", model);
+        if (options.effort) args.push("--effort", options.effort);
+        if (!useStdin) args.push(options.prompt);
+        return { args, useStdin, streamFormat: "plain-text" };
+      }
       args.push("chat", "--no-interactive", "--trust-all-tools");
       if (model) args.push("--model", model);
       if (!useStdin) args.push(options.prompt);
-      break;
+      return { args, useStdin, streamFormat: "plain-text" };
   }
-  return args;
 }
 
 export function buildBuiltInCommandSpec(options: BuiltInCommandSpecOptions): BuiltInCommandSpec {
@@ -162,20 +220,29 @@ export function buildBuiltInCommandSpec(options: BuiltInCommandSpecOptions): Bui
   if (!isBuiltInRunner(runnerId)) throw new UnsupportedRunnerError(runnerId);
   const platform = options.platform ?? "linux";
   const model = sanitizeModelSpec(runnerId, options.model);
-  const useStdin = runnerId !== "antigravity" && Boolean(
+  const defaultUseStdin = runnerId !== "antigravity" && Boolean(
     platform === "win32" || options.preferStdin || options.requireStdin
     || options.prompt.length > 32768 || options.prompt.startsWith("-"),
   );
 
+  if (runnerId === "antigravity") {
+    return {
+      runnerId,
+      binaryCandidates: platform === "win32"
+        ? ["agy.exe", "agy.cmd", "agy.bat", "agy"] : [...BINARIES.antigravity],
+      args: antigravityArgs(options, model, platform),
+      streamFormat: STREAM_FORMATS.antigravity,
+      useShell: platform === "win32" && !options.directExecutable,
+    };
+  }
+
+  const built = stdinCapableArgs(runnerId, options, model, defaultUseStdin);
   return {
     runnerId,
-    binaryCandidates: runnerId === "antigravity" && platform === "win32"
-      ? ["agy.exe", "agy.cmd", "agy.bat", "agy"] : [...BINARIES[runnerId]],
-    args: runnerId === "antigravity"
-      ? antigravityArgs(options, model, platform)
-      : stdinCapableArgs(runnerId, options, model, useStdin),
-    ...(useStdin ? { stdinInput: options.prompt } : {}),
-    streamFormat: STREAM_FORMATS[runnerId],
+    binaryCandidates: [...BINARIES[runnerId]],
+    args: built.args,
+    ...(built.useStdin ? { stdinInput: options.prompt } : {}),
+    streamFormat: built.streamFormat,
     useShell: platform === "win32" && !options.directExecutable,
   };
 }

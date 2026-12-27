@@ -79,6 +79,8 @@ async function execute(
       }),
       model: lease.aiModel,
       effort: lease.effort,
+      executionEnvironment: lease.executionEnvironment ?? "local",
+      cloud: lease.cloud,
       timeoutMs,
       env: {
         TASKDUO_TASK_ID: claimedTask.id,
