@@ -30,6 +30,13 @@ import {
 } from "@taskduo/runner-core";
 import { findExecutable, getAgentSpawnEnv } from "./commandBuilder.js";
 import {
+  applyRetryResults,
+  isHighLoad,
+  mergeQuotaWithPrevious,
+  transientFailedAgents,
+  type QuotaAgentKey,
+} from "./quotaResilience.js";
+import {
   buildWorkerTaskPrompt,
   invocationDiagnostics,
   resolveTaskDirectory,
@@ -45,6 +52,7 @@ import {
 } from "./skillRunnerRegistry.js";
 
 const execAsync = promisify(exec);
+const QUOTA_RETRY_DELAYS_MS = [15000, 30000];
 const CLI_LOGIN_AGENTS = new Set(["agy", "claude", "codex", "kiro"]);
 const CLI_LOGIN_QUOTA_RECHECK_MS = 90 * 1000;
 const __filename = fileURLToPath((import.meta as any).url);
@@ -183,6 +191,7 @@ export class WorkerRunner {
   private isCheckingHealth = false;
   private creditCheckPromise: Promise<void> | null = null;
   private busyHeartbeatInterval?: ReturnType<typeof setInterval>;
+  private quotaRetryDelaysMs: readonly number[] = QUOTA_RETRY_DELAYS_MS;
   private busyHeartbeatIntervalMs: number;
   private healthInterval?: any;
   private creditInterval?: any;
@@ -301,7 +310,7 @@ export class WorkerRunner {
     }
   }
 
-  private async readWorkerQuota(): Promise<
+  private async readWorkerQuota(agents?: readonly QuotaAgentKey[]): Promise<
     Record<string, unknown> | undefined
   > {
     const scriptPath = this.resolveScriptPath();
@@ -311,7 +320,8 @@ export class WorkerRunner {
       findExecutable("python3", env) ||
       findExecutable("python", env) ||
       (process.platform === "win32" ? "python" : "python3");
-    const { stdout } = await execAsync(`"${pythonBin}" "${scriptPath}"`, {
+    const agentArgs = agents?.length ? ` --agents ${agents.join(",")}` : "";
+    const { stdout } = await execAsync(`"${pythonBin}" "${scriptPath}"${agentArgs}`, {
       env,
       timeout: 180000,
     });
@@ -320,17 +330,52 @@ export class WorkerRunner {
 
   private async checkWorkerCredits(): Promise<void> {
     try {
-      const parsed = await this.readWorkerQuota();
-      if (!parsed) {
+      const fetched = await this.readWorkerQuota();
+      if (!fetched) {
         if (this.cachedQuota) this.cachedQuota = markQuotaStale(this.cachedQuota, "monitor_unavailable");
         return;
       }
-      this.cachedQuota = { ...parsed, updatedAt: new Date().toISOString() };
+      const parsed = await this.retryFailedQuotaUnderLoad(fetched);
+      this.cachedQuota = {
+        ...mergeQuotaWithPrevious(this.cachedQuota, parsed),
+        updatedAt: new Date().toISOString(),
+      };
       console.log(`[Worker] Quota updated: Local credits refreshed.`);
     } catch (err: any) {
       if (this.cachedQuota) this.cachedQuota = markQuotaStale(this.cachedQuota, "monitor_failed");
       console.warn(`[Worker] Credit fetch warning: ${err.message}`);
     }
+  }
+
+  /** Load figures used to decide whether a failed CLI probe was load-induced. */
+  private readLoadSnapshot(): { loadAverage: number[]; cpuCount: number } {
+    return { loadAverage: os.loadavg(), cpuCount: os.cpus().length };
+  }
+
+  /**
+   * PTY probes time out when the machine is saturated. Retry only the CLIs that failed
+   * transiently, and only while the load is high, with growing back-off.
+   */
+  private async retryFailedQuotaUnderLoad(
+    snapshot: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    let current = snapshot;
+    for (const delayMs of this.quotaRetryDelaysMs) {
+      const failed = transientFailedAgents(current);
+      if (!failed.length || this.shouldStop) break;
+      const { loadAverage, cpuCount } = this.readLoadSnapshot();
+      if (!isHighLoad(loadAverage, cpuCount)) break;
+      console.warn(
+        `[Worker] Quota fetch failed under high load (${loadAverage[0].toFixed(1)}/${cpuCount} cores) for ${failed.join(", ")}; retrying in ${delayMs / 1000}s`,
+      );
+      await sleep(delayMs);
+      try {
+        current = applyRetryResults(current, await this.readWorkerQuota(failed), failed);
+      } catch (err: any) {
+        console.warn(`[Worker] Quota retry warning: ${err.message}`);
+      }
+    }
+    return current;
   }
 
   private async updateWorkerCredits(pushImmediately = false): Promise<void> {

@@ -1749,25 +1749,43 @@ def _observe_quota(fetch):
     return annotate_quota_freshness(entry, "live")
 
 
-def get_credits() -> str:
+QUOTA_PROVIDER_NAMES = ("claude", "agy", "kiro", "codex")
+
+
+def parse_agents_arg(argv) -> list | None:
+    """Return agents requested via `--agents a,b`; None means every provider."""
+    if "--agents" not in argv:
+        return None
+    index = argv.index("--agents")
+    raw = argv[index + 1] if index + 1 < len(argv) else ""
+    agents = [a.strip() for a in raw.split(",") if a.strip() in QUOTA_PROVIDER_NAMES]
+    return agents or None
+
+
+def get_credits(agents=None) -> str:
     result = {"timestamp": datetime.now().isoformat()}
-    providers = {
+    all_providers = {
         "claude": fetch_claude_credits,
         "agy": fetch_agy_credits,
         "kiro": fetch_kiro_credits,
         "codex": fetch_codex_credits,
     }
-    with ThreadPoolExecutor(max_workers=4) as executor:
+    # A subset run (worker retry of transiently failed CLIs) probes only those CLIs.
+    providers = {
+        name: fetch for name, fetch in all_providers.items() if not agents or name in agents
+    }
+    with ThreadPoolExecutor(max_workers=len(providers)) as executor:
         pending = {
             name: executor.submit(_observe_quota, fetch)
             for name, fetch in providers.items()
         }
         result.update({name: future.result() for name, future in pending.items()})
 
-    try:
-        notify_session_expired_if_needed(result)
-    except Exception:
-        pass
+    if not agents:
+        try:
+            notify_session_expired_if_needed(result)
+        except Exception:
+            pass
 
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -2892,4 +2910,4 @@ if __name__ == "__main__":
     elif len(sys.argv) > 2 and sys.argv[1] == "--login-async":
         print(json.dumps(spawn_cli_login_async(sys.argv[2]), ensure_ascii=False))
     else:
-        print(get_credits())
+        print(get_credits(parse_agents_arg(sys.argv[1:])))
