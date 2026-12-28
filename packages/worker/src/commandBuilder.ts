@@ -12,7 +12,15 @@ import {
   ensureAutonomousEnv,
   sanitizeModelSpec,
   UnsupportedRunnerError,
+  type CloudExecutionConfig,
+  type ExecutionEnvironment,
 } from "@taskduo/runner-core";
+import {
+  buildAgyCloudPtyCommand,
+  buildClaudeCloudPtyCommand,
+  supportsAgyPtyCloudRunner,
+  supportsClaudePtyCloudRunner,
+} from "./cloudPtyBridge.js";
 import type { SupportedAgent } from "./streamFormatter.js";
 import {
   discoverSkillRunners,
@@ -28,6 +36,8 @@ export interface AgentExecutionOptions {
   timeout?: string;
   project?: string | null;
   cwd?: string;
+  executionEnvironment?: ExecutionEnvironment | null;
+  cloud?: CloudExecutionConfig | null;
 }
 
 export interface AgentCommandConfig {
@@ -222,6 +232,120 @@ export function buildAgentCommand(
   const found = spec.binaryCandidates.map((name) => findExecutable(name, env)).find(Boolean);
   if (!found && leased) throw new UnsupportedRunnerError(spec.runnerId, "Executable not found on PATH");
   const cmd = found ?? spec.binaryCandidates[0];
+
+  if (options.executionEnvironment === "cloud") {
+    const cloudConfig = options.cloud ?? undefined;
+    const resolvedModel = sanitizeModelName(spec.runnerId as SupportedAgent, options.model);
+
+    if (spec.runnerId === "antigravity") {
+      const agyCloudArgs: string[] = [
+        "--log-file",
+        path.join(os.tmpdir(), "agy_cli.log"),
+        "--remote-agent",
+      ];
+      if (cloudConfig?.newProject) {
+        agyCloudArgs.push("--new-project");
+      } else if (cloudConfig?.project?.trim()) {
+        agyCloudArgs.push("--project", cloudConfig.project.trim());
+      }
+      if (resolvedModel) agyCloudArgs.push("--model", resolvedModel);
+      const hasEffortInModel = Boolean(
+        resolvedModel && /-(?:high|medium|low|xhigh|max)$/i.test(resolvedModel),
+      );
+      if (options.effort && !hasEffortInModel) agyCloudArgs.push("--effort", options.effort);
+      agyCloudArgs.push("--dangerously-skip-permissions");
+
+      if (env.TASKDUO_AGY_CLOUD_HEADLESS === "1") {
+        agyCloudArgs.push("--output-format", "stream-json");
+        if (leased) {
+          agyCloudArgs.push("--input-format", "stream-json");
+          return {
+            cmd,
+            args: agyCloudArgs,
+            env: childEnv,
+            useShell: false,
+            stdinInput: `${JSON.stringify({ event: "user", message: { content: options.prompt } })}\n`,
+            streamFormat: "stream-json",
+          };
+        }
+        agyCloudArgs.push("--print", options.prompt);
+        return {
+          cmd,
+          args: agyCloudArgs,
+          env: childEnv,
+          useShell: false,
+          streamFormat: "stream-json",
+        };
+      }
+
+      if (supportsAgyPtyCloudRunner(env)) {
+        const ptySpec = buildAgyCloudPtyCommand(cmd, agyCloudArgs, options.prompt, env);
+        return {
+          cmd: ptySpec.cmd,
+          args: ptySpec.args,
+          env: childEnv,
+          useShell: false,
+          stdinInput: ptySpec.stdinInput,
+          streamFormat: ptySpec.streamFormat,
+        };
+      }
+    }
+
+    if (spec.runnerId === "claude") {
+      const session = cloudConfig?.session?.trim();
+      if (session) {
+        const args = ["--cloud", session, "-p", "--output-format", "stream-json", "--verbose"];
+        if (resolvedModel) args.push("--model", resolvedModel);
+        if (options.effort) args.push("--effort", options.effort);
+        return {
+          cmd,
+          args,
+          env: childEnv,
+          useShell: false,
+          stdinInput: options.prompt,
+          streamFormat: "stream-json",
+        };
+      }
+
+      if (supportsClaudePtyCloudRunner(env)) {
+        const claudeExtraArgs: string[] = [];
+        if (cloudConfig?.environment?.trim()) {
+          claudeExtraArgs.push("--environment", cloudConfig.environment.trim());
+        }
+        if (cloudConfig?.sessionName?.trim()) {
+          claudeExtraArgs.push("--name", cloudConfig.sessionName.trim());
+        }
+        if (resolvedModel) claudeExtraArgs.push("--model", resolvedModel);
+        if (options.effort) claudeExtraArgs.push("--effort", options.effort);
+        const ptySpec = buildClaudeCloudPtyCommand(cmd, claudeExtraArgs, options.prompt, env);
+        return {
+          cmd: ptySpec.cmd,
+          args: ptySpec.args,
+          env: childEnv,
+          useShell: false,
+          stdinInput: ptySpec.stdinInput,
+          streamFormat: ptySpec.streamFormat,
+        };
+      }
+    }
+
+    if (spec.runnerId === "kiro") {
+      const args = ["chat", "--agent-engine", "v3", "--no-interactive", "--cloud"];
+      if (cloudConfig?.repo?.trim()) args.push("--repo", cloudConfig.repo.trim());
+      args.push("--output-format", "stream-json");
+      if (resolvedModel) args.push("--model", resolvedModel);
+      if (options.effort) args.push("--effort", options.effort);
+      return {
+        cmd,
+        args,
+        env: childEnv,
+        useShell: false,
+        stdinInput: options.prompt,
+        streamFormat: "stream-json",
+      };
+    }
+  }
+
   return {
     cmd,
     args: spec.args,
