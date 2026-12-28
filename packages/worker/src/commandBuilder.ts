@@ -12,6 +12,8 @@ import {
   ensureAutonomousEnv,
   sanitizeModelSpec,
   UnsupportedRunnerError,
+  type CloudExecutionOptions,
+  type ExecutionEnvironment,
 } from "@taskduo/runner-core";
 import type { SupportedAgent } from "./streamFormatter.js";
 import {
@@ -28,6 +30,8 @@ export interface AgentExecutionOptions {
   timeout?: string;
   project?: string | null;
   cwd?: string;
+  executionEnvironment?: ExecutionEnvironment | null;
+  cloud?: CloudExecutionOptions | null;
 }
 
 export interface AgentCommandConfig {
@@ -218,6 +222,8 @@ export function buildAgentCommand(
     printTimeout: options.timeout,
     platform: process.platform,
     preferStdin: leased,
+    executionEnvironment: options.executionEnvironment ?? "local",
+    cloud: options.cloud,
   });
   const found = spec.binaryCandidates.map((name) => findExecutable(name, env)).find(Boolean);
   if (!found && leased) throw new UnsupportedRunnerError(spec.runnerId, "Executable not found on PATH");

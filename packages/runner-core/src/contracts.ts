@@ -1,3 +1,5 @@
+import type { CloudExecutionOptions, ExecutionEnvironment } from "./builtInCommandSpec.js";
+
 export const WORKER_PROTOCOL_VERSION_V1 = 1 as const;
 export const WORKER_PROTOCOL_VERSION_V2 = 2 as const;
 export type WorkerProtocolVersion = 1 | 2;
@@ -146,6 +148,8 @@ export interface ExecutionAttemptLease {
   timeoutSec?: number | null;
   workingDirectory?: string | null;
   projectId?: string | null;
+  executionEnvironment?: ExecutionEnvironment | null;
+  cloud?: CloudExecutionOptions | null;
   postcheckSpec?: RemotePostcheckSpec | null;
   retryContext?: LeaseRetryContext | null;
 }

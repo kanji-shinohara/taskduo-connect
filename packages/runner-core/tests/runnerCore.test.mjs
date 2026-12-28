@@ -20,6 +20,7 @@ import {
   normalizeWorkerCapabilities,
   parseStreamText,
   sanitizeModelSpec,
+  supportsCloudExecution,
   workerCapabilitiesToList,
 } from "../dist/index.js";
 
@@ -363,4 +364,64 @@ test("autonomous env returns a copy", () => {
   const env = { PATH: "bin", TASKDUO_AUTONOMOUS: "0" };
   assert.deepEqual(ensureAutonomousEnv(env), { PATH: "bin", TASKDUO_AUTONOMOUS: "1" });
   assert.equal(env.TASKDUO_AUTONOMOUS, "0");
+});
+
+test("cloud execution command specs for agy, claude, kiro, and codex", () => {
+  assert.equal(supportsCloudExecution("agy"), true);
+  assert.equal(supportsCloudExecution("claude"), true);
+  assert.equal(supportsCloudExecution("kiro-cli"), true);
+  assert.equal(supportsCloudExecution("codex"), false);
+
+  const agyCloud = buildBuiltInCommandSpec({
+    runnerId: "agy",
+    prompt: "refactor",
+    cwd: "/tmp/local",
+    executionEnvironment: "cloud",
+    cloud: { project: "remote-proj" },
+  });
+  assert.equal(agyCloud.args.includes("--remote-agent"), true);
+  assert.equal(agyCloud.args.includes("--add-dir"), false);
+  assert.equal(agyCloud.args[agyCloud.args.indexOf("--project") + 1], "remote-proj");
+
+  const claudeCloudNew = buildBuiltInCommandSpec({
+    runnerId: "claude",
+    prompt: "fix tests",
+    executionEnvironment: "cloud",
+    cloud: { environment: "ccpool_123", sessionName: "fix-tests" },
+    preferStdin: true,
+  });
+  assert.equal(claudeCloudNew.args[0], "--cloud");
+  assert.equal(claudeCloudNew.args[1], "fix tests");
+  assert.equal(claudeCloudNew.args.includes("-p"), false);
+  assert.equal(claudeCloudNew.stdinInput, undefined);
+  assert.equal(claudeCloudNew.streamFormat, "plain-text");
+
+  const claudeCloudSession = buildBuiltInCommandSpec({
+    runnerId: "claude",
+    prompt: "continue work",
+    executionEnvironment: "cloud",
+    cloud: { session: "session_abc" },
+    preferStdin: true,
+  });
+  assert.deepEqual(claudeCloudSession.args.slice(0, 3), ["--cloud", "session_abc", "-p"]);
+  assert.equal(claudeCloudSession.stdinInput, "continue work");
+  assert.equal(claudeCloudSession.streamFormat, "stream-json");
+
+  const kiroCloud = buildBuiltInCommandSpec({
+    runnerId: "kiro",
+    prompt: "review",
+    executionEnvironment: "cloud",
+    cloud: { repo: "owner/repo" },
+    preferStdin: true,
+  });
+  assert.deepEqual(kiroCloud.args.slice(0, 7), [
+    "chat", "--agent-engine", "v3", "--no-interactive", "--cloud", "--repo", "owner/repo",
+  ]);
+  assert.equal(kiroCloud.stdinInput, "review");
+
+  assert.throws(() => buildBuiltInCommandSpec({
+    runnerId: "codex",
+    prompt: "hello",
+    executionEnvironment: "cloud",
+  }), { name: UnsupportedRunnerError.name, code: "UNSUPPORTED_RUNNER" });
 });
