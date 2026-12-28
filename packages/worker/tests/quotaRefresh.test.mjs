@@ -79,7 +79,11 @@ test("busy heartbeat honors refresh and stop clears the interval", async () => {
   });
   let checks = 0;
   runner.readWorkerQuota = async () => ({ pass: ++checks });
-  runner.isBusy = true;
+  let releaseBusy;
+  runner.activeExecutions.set("busy-test-exec", {
+    requestStop: () => releaseBusy?.(),
+    done: new Promise((resolve) => { releaseBusy = resolve; }),
+  });
   const running = runner.start();
   try {
     await until(() => beats.some((beat) => beat.quota?.pass >= 2));
@@ -157,10 +161,10 @@ test("buildWorkerTaskPrompt avoids asking non-MCP runners to call task_complete"
     dods: [{ text: "Exit code 0", completed: false }],
   };
   const mcpPrompt = buildWorkerTaskPrompt(baseTask, "antigravity");
-  assert.match(mcpPrompt, /call task_complete\(id: "task-123"\)/);
+  assert.match(mcpPrompt, /call TaskDuo MCP task_complete\(id: "task-123"/);
 
   const nonMcpPrompt = buildWorkerTaskPrompt(baseTask, "opencode-thirdai");
-  assert.doesNotMatch(nonMcpPrompt, /call task_complete/);
+  assert.doesNotMatch(nonMcpPrompt, /task_complete/);
   assert.match(nonMcpPrompt, /Worker daemon will handle task completion/);
 });
 
