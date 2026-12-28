@@ -76,9 +76,12 @@ async function execute(
       prompt: buildWorkerTaskPrompt(claimedTask, lease.aiAgent, {
         leased: true,
         retryContext: lease.retryContext,
+        executionEnvironment: lease.executionEnvironment,
       }),
       model: lease.aiModel,
       effort: lease.effort,
+      executionEnvironment: lease.executionEnvironment,
+      cloud: lease.cloud,
       timeoutMs,
       env: {
         TASKDUO_TASK_ID: claimedTask.id,

@@ -13,6 +13,7 @@ import { AgentStreamFormatter } from "./streamFormatter.js";
 export interface WorkerPromptOptions {
   leased?: boolean;
   retryContext?: LeaseRetryContext | null;
+  executionEnvironment?: "local" | "cloud" | null;
 }
 
 function agentSupportsMcp(agentType: string): boolean {
@@ -31,7 +32,7 @@ export function buildWorkerTaskPrompt(
 ): string {
   const options: WorkerPromptOptions =
     typeof leasedOrOptions === "boolean" ? { leased: leasedOrOptions } : leasedOrOptions;
-  const supportsMcp = agentSupportsMcp(agentType);
+  const supportsMcp = options.executionEnvironment !== "cloud" && agentSupportsMcp(agentType);
   let prompt = task.content || task.description || task.title;
   const rawDods =
     typeof task.dods === "string" ? JSON.parse(task.dods) : task.dods;
@@ -112,6 +113,9 @@ export async function resolveTaskDirectory(
       const found = existingDirectory(candidate.localPath);
       if (found) return found;
     }
+  }
+  if (lease?.executionEnvironment === "cloud") {
+    return os.homedir();
   }
   if (lease || embeddedProject || projectName || projectIds.length) {
     throw new WorkingDirectoryMissingError("No valid project directory configured");

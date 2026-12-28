@@ -129,6 +129,17 @@ export interface LeaseRetryContext {
   incompleteDods?: string[];
 }
 
+export type ExecutionEnvironment = "local" | "cloud";
+
+export interface CloudExecutionConfig {
+  repo?: string;
+  project?: string;
+  newProject?: boolean;
+  session?: string;
+  environment?: string;
+  sessionName?: string;
+}
+
 export interface ExecutionAttemptLease {
   attemptId: string;
   attemptScopeToken?: string | null;
@@ -146,6 +157,8 @@ export interface ExecutionAttemptLease {
   timeoutSec?: number | null;
   workingDirectory?: string | null;
   projectId?: string | null;
+  executionEnvironment?: ExecutionEnvironment | null;
+  cloud?: CloudExecutionConfig | null;
   postcheckSpec?: RemotePostcheckSpec | null;
   retryContext?: LeaseRetryContext | null;
 }
