@@ -196,6 +196,22 @@ export interface RunnerModelInfo {
   effort?: "low" | "medium" | "high";
 }
 
+export type CliAuthStatus =
+  | "ok"
+  | "needs_login"
+  | "keychain_locked"
+  | "unavailable"
+  | "unknown";
+
+export interface RunnerCloudCapability {
+  supported: boolean;
+  authStatus: CliAuthStatus;
+  mode?: "pty" | "headless" | "native";
+  orgType?: "personal" | "team" | "enterprise" | "unknown";
+  orgName?: string;
+  reason?: string;
+}
+
 export interface RunnerStatusInfo {
   id: string;
   displayName: string;
@@ -210,7 +226,9 @@ export interface RunnerStatusInfo {
     supportsModelSelection?: boolean;
     supportsEffort?: boolean;
     supportsStdin?: boolean;
+    cloudExecution?: boolean;
   };
+  cloud?: RunnerCloudCapability;
 }
 
 export interface WorkerCpuResource {

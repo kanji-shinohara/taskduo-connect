@@ -50,6 +50,11 @@ import {
   discoverSkillRunners,
   probeSkillRunner,
 } from "./skillRunnerRegistry.js";
+import {
+  buildRunnerCloudCapability,
+  probeClaudeAuthSummary,
+  type ClaudeAuthSummary,
+} from "./cloudCapability.js";
 
 const execAsync = promisify(exec);
 const QUOTA_RETRY_DELAYS_MS = [15000, 30000];
@@ -278,19 +283,28 @@ export class WorkerRunner {
     this.isCheckingHealth = true;
     try {
       const env = getAgentSpawnEnv();
-      const [builtInStatuses, skillStatuses] = await Promise.all([
+      const [builtInStatuses, skillStatuses, claudeAuth] = await Promise.all([
         Promise.all(BUILT_IN_HEALTH.map(({ candidates }) => probeRunnerBinary(candidates, env))),
         Promise.all(discoverSkillRunners().map((runner) => probeSkillRunner(runner, env, 8000))),
+        probeClaudeAuthSummary(env),
       ]);
       const nextHealth: WorkerRunner["cachedHealth"] = {};
       const nextRunners: Record<string, RunnerStatusInfo> = {};
       BUILT_IN_HEALTH.forEach(({ id, displayName, vendor }, index) => {
         const status = builtInStatuses[index];
+        const cloud = buildRunnerCloudCapability({
+          runnerId: id,
+          runnerStatus: status.status,
+          quota: this.cachedQuota,
+          claudeAuth: id === "claude" ? claudeAuth : null,
+          env,
+        });
         nextHealth[id] = status;
         nextRunners[id] = {
           id, displayName, vendor, ...status, isBuiltIn: true,
-          capabilities: { supportsModelSelection: true },
-        };
+          capabilities: { supportsModelSelection: true, cloudExecution: cloud.supported },
+          cloud,
+        } as RunnerStatusInfo;
       });
 
       for (const info of skillStatuses) {
@@ -307,6 +321,34 @@ export class WorkerRunner {
       console.warn(`[Worker] Health check warning: ${err.message}`);
     } finally {
       this.isCheckingHealth = false;
+    }
+  }
+
+  private refreshRunnerCloudCapabilitiesFromQuota(): void {
+    const env = getAgentSpawnEnv();
+    for (const [id, info] of Object.entries(this.cachedRunners)) {
+      if (!info.isBuiltIn) continue;
+      const prevCloud = (info as RunnerStatusInfo & { cloud?: import("./cloudCapability.js").RunnerCloudCapability }).cloud;
+      const existingClaudeAuth: ClaudeAuthSummary | null =
+        id === "claude" && prevCloud?.authStatus && prevCloud.authStatus !== "unknown"
+          ? {
+              loggedIn: prevCloud.authStatus === "ok",
+              orgType: prevCloud.orgType ?? "unknown",
+              ...(prevCloud.orgName ? { orgName: prevCloud.orgName } : {}),
+            }
+          : null;
+      const cloud = buildRunnerCloudCapability({
+        runnerId: id,
+        runnerStatus: info.status,
+        quota: this.cachedQuota,
+        claudeAuth: existingClaudeAuth,
+        env,
+      });
+      this.cachedRunners[id] = {
+        ...info,
+        capabilities: { ...info.capabilities, cloudExecution: cloud.supported },
+        cloud,
+      } as RunnerStatusInfo;
     }
   }
 
@@ -340,6 +382,7 @@ export class WorkerRunner {
         ...mergeQuotaWithPrevious(this.cachedQuota, parsed),
         updatedAt: new Date().toISOString(),
       };
+      this.refreshRunnerCloudCapabilitiesFromQuota();
       console.log(`[Worker] Quota updated: Local credits refreshed.`);
     } catch (err: any) {
       if (this.cachedQuota) this.cachedQuota = markQuotaStale(this.cachedQuota, "monitor_failed");
